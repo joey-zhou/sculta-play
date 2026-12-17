@@ -1,0 +1,110 @@
+<div align="center">
+
+# sculta-play
+
+**面向 [`wrong-nebula/sculta`](https://github.com/wrong-nebula/sculta) 的 60fps 金属 PBR WebGL2 实时 3D 工作台、交互式剖面切片与 `--watch` 热重载预览器**
+
+[English](./README.md) | [简体中文](./README_CN.md) | [架构设计](./docs/ARCHITECTURE.md)
+
+[![License](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6.svg)](https://www.typescriptlang.org/)
+[![Three.js](https://img.shields.io/badge/Three.js-WebGL2-black.svg)](https://threejs.org/)
+[![Vite](https://img.shields.io/badge/Vite-7.3-646CFF.svg)](https://vite.dev/)
+[![Node](https://img.shields.io/badge/Node-%3E%3D22-339933.svg)](https://nodejs.org/)
+[![Status](https://img.shields.io/badge/Status-开发中-yellow.svg)](#路线图)
+
+</div>
+
+---
+
+## 为什么需要 `sculta-play`？
+
+[`wrong-nebula/sculta`](https://github.com/wrong-nebula/sculta) 是一款专为 AI 智能体打造的纯 Rust 极速无头 3D 建模引擎，可在毫秒级将 `Sculta-Pipe` 脚本求值为水密 `.glb`、`.3mf`、`.step` 与工程蓝图 `.svg`。
+
+但正因为 Sculta 本身主打**无头（Headless）**，当 Claude Code / Codex / Cursor 等编程智能体反复迭代 3D 零件脚本时，开发者往往只能反复查看静态四视图 PNG，或手工把导出文件拖进笨重的桌面 CAD 软件。
+
+**`sculta-play`** 用零后端浏览器视口 + 本机 `--watch` 热重载桥补齐可视化调试闭环：
+
+| 对比维度 | 原生无头 `sculta` CLI / MCP | `sculta-play`（实时可视化工作台） |
+| :--- | :--- | :--- |
+| **视觉反馈** | 每次运行输出静态四视图 PNG | **60fps 可旋转 Three.js WebGL2 金属 PBR 工作室**，支持环境反射、线框叠加与标准视角快捷键 |
+| **Agent 联调闭环** | 手动重复执行命令并翻看输出文件 | **`npx sculta-play --watch model.sculta`** 监听脚本保存，`<50ms` 无刷新热替换 3D 网格且保持相机视角不变 |
+| **内部结构与壁厚排查** | 仅文本输出 `section(part, z)` 截面面积 | **实时 X/Y/Z 交互式剖面切片滑块**，拖拽切开零件直观看孔位、筋位、螺纹与薄壁 |
+| **打印与 CAD 导出** | 需手工拼接多组 CLI 导出参数 | **工具栏一键导出**（3D 打印 `.3mf` / `.stl`、参数化 `.step`、`.glb` 与标注尺寸 `.svg` 工程图） |
+| **免安装体验** | 需本地安装配置 CLI | **纯静态 GitHub Pages 在线体验**（支持拖入 `.glb` 预览或连接本地求值桥） |
+
+> **独立社区项目与许可声明**：`sculta-play` 是面向 [`wrong-nebula/sculta`](https://github.com/wrong-nebula/sculta) 的独立社区可视化伴生项目（与 Sculta 官方无隶属关系）。`sculta-play` 自身采用 **MIT** 开源许可，构建产物中不捆绑任何 GPL 引擎代码，仅通过独立子进程调用用户本机安装的 `sculta` CLI 产出标准 `.glb`/`.svg` 文件进行实时渲染。
+
+---
+
+## 总体架构
+
+```mermaid
+flowchart LR
+    Agent["编程智能体 / 编辑器\n（Claude Code / Codex / Cursor / VS Code）"] -->|保存 .sculta| FS["本地文件监听\n（sculta-play --watch）"]
+    FS -->|独立子进程调用| CLI["用户本机 sculta CLI\n（eval --strict --out .glb/.svg）"]
+    CLI -->|GLB + SVG + 诊断信息| Bridge["本地 HTTP + WebSocket 服务\n（127.0.0.1:4173）"]
+    Bridge -->|二进制网格推送| Studio["浏览器 60fps PBR 视口\n（Three.js WebGL2 + PMREM 光照）"]
+    Studio --> Slicer["实时 X/Y/Z 剖面切片\n与壁厚/Lint 诊断浮层"]
+    Studio --> Export["一键导出\n（.3mf / .step / .stl / .svg）"]
+```
+
+详细协议格式、Three.js PBR 渲染管线、剖面封口方案及子进程许可隔离边界请参阅 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)。
+
+---
+
+## 规划特性
+
+- **60fps 金属 PBR 工作室视口**
+  - 内置调校好的 PMREM 工作室环境贴图，精准还原 `Sculta-Pipe` 的 `mat(...)` 金属度与粗糙度，支持硬边线框叠加、`mm`/`m` 标尺网格与 `1`–`6` 标准视角快切。
+- **亚 50ms `--watch` 智能体热重载**
+  - 用 `sculta-play --watch flange.sculta` 盯住 AI 正在改写的脚本：每次保存自动防抖触发本机 `sculta` 求值，经本地 WebSocket 秒推最新 `.glb`，替换 GPU 缓冲同时锁定当前相机视角不乱跳。
+- **交互式三维剖面切片与 Lint 诊断浮层**
+  - 实时拖动 X/Y/Z 剖切平面检查内部孔道、间隙与壁厚，同步在界面标出 `sculta lint` 接触与干涉状态（`INTERSECTING`、`CONTACT`、`NEAR_GAP`）。
+- **工程蓝图与 3D 打印一键导出**
+  - 分屏对照 `sculta draw` 生成的矢量尺寸工程图 `.svg`，并在顶部栏一键导出 `.3mf`、`.stl` 与 `.step`。
+
+---
+
+## 快速开始
+
+> **说明**：当前仓库处于初始化骨架阶段（`v0.1.0`），全部依赖来自公开 npm 仓库，单仓完全自包含、`git clone` 后可直接构建运行。核心 Three.js 视口与 `--watch` 热重载桥正按[路线图](#路线图)逐步落地。
+
+```bash
+# 1. 确认本机已安装 sculta CLI
+sculta --version
+
+# 2. 启动实时热重载 3D 预览（Milestone 1 完成后可用）
+npx sculta-play --watch flange.sculta
+
+# 3. 本地开发
+git clone https://github.com/joey-zhou/sculta-play.git
+cd sculta-play
+pnpm install
+pnpm run dev
+```
+
+### 运行要求
+
+- **Node.js 22+**（LTS）
+- 本机 `PATH` 中已安装 [`sculta`](https://github.com/wrong-nebula/sculta)（或通过 `--sculta-bin` 指定可执行文件路径）
+- 任意支持 WebGL2 的现代浏览器（Chrome / Edge / Firefox / Safari）
+
+---
+
+## 路线图
+
+- [x] **M0 — 仓库骨架与架构规范**：MIT TypeScript / Vite / Three.js 工程骨架、零依赖 CLI 参数解析与子进程隔离设计文档。
+- [ ] **M1 — 60fps PBR 视口与 `--watch` 热重载桥**：文件监听防抖、独立 `sculta` 子进程调度、二进制 WebSocket `.glb` 推送、工作室光照与相机视角保持。
+- [ ] **M2 — 交互式剖面切片、Lint 浮层与工程蓝图**：实时 X/Y/Z 剖切面、工艺诊断标牌、分屏 `.svg` 工程图与 `.3mf`/`.step`/`.stl` 一键导出。
+- [ ] **M3 — 静态 GitHub Pages 在线展厅与预设**：免安装在线示例库、本地 `.glb` 拖放查看及 360° 旋转演示导出。
+
+---
+
+## 参与贡献
+
+欢迎提交 Issue 与 Pull Request。请保持与 `sculta` 引擎通过独立子进程或外部运行时接口松耦合隔离，确保本仓库持续保持清晰的 MIT 许可边界。
+
+## 开源许可
+
+本项目采用 [MIT License](./LICENSE) 开源许可协议。Copyright (c) 2026 JoeyZhou.

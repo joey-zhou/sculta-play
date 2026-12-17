@@ -1,0 +1,33 @@
+# Local workspace planning & agent rules (never commit)
+AGENTS.md
+PLAN.md
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Node, Vite & build outputs
+node_modules/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Generated 3D preview cache
+.sculta-play-cache/
+*.glb
+*.3mf
+*.stl
+*.step
+
+# IDE & OS
+.idea/
+.vscode/
+*.suo
+*.ntvs*
+.DS_Store
+Thumbs.db
