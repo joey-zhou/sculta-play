@@ -69,6 +69,28 @@
           <button id="btn-blueprint" class="btn-icon" title="Toggle SVG Blueprint (B)">
             Blueprint
           </button>
+          <div id="record-menu-wrap" class="dropdown-wrap">
+            <button
+              id="btn-record-menu"
+              class="btn-icon"
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              title="Record 360° turntable GIF or WebM"
+            >
+              Rec ▾
+            </button>
+            <div id="record-menu" class="dropdown-menu hidden" role="menu">
+              <button class="dropdown-item" data-record="gif" role="menuitem" type="button">
+                <span class="exp-ext">360° .gif</span>
+                <span class="exp-desc">README Loop</span>
+              </button>
+              <button class="dropdown-item" data-record="webm" role="menuitem" type="button">
+                <span class="exp-ext">360° .webm</span>
+                <span class="exp-desc">60fps Video</span>
+              </button>
+            </div>
+          </div>
           <div id="export-menu-wrap" class="dropdown-wrap">
             <button
               id="btn-export-menu"
@@ -199,6 +221,16 @@
           </div>
 
           <div id="slicer-contour-info" class="contour-readout hidden"></div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-head">
+            <span class="section-title">Assembly Tree <span id="assembly-count" class="count-tag">0</span></span>
+            <button id="btn-assembly-all" class="btn-ghost" type="button" title="Show all parts">
+              Show All
+            </button>
+          </div>
+          <div id="assembly-list" class="assembly-list"></div>
         </section>
 
         <section class="panel-section">

@@ -59,7 +59,15 @@ function createRingExtrude(
 }
 
 // 1. 拉丝不锈钢 CNC 法兰（对应 examples/flange.sculta，带中心通孔、凸台与四角沉孔）
-function buildMountingFlange(): THREE.Group {
+export function buildMountingFlange(params?: {
+  boreRadius?: number;
+  boltRadius?: number;
+  bossHeight?: number;
+}): THREE.Group {
+  const boreR = params?.boreRadius ?? 18;
+  const boltR = params?.boltRadius ?? 4.8;
+  const bossH = params?.bossHeight ?? 12;
+
   const group = new THREE.Group();
   group.name = "CNC_Mounting_Flange";
 
@@ -78,14 +86,14 @@ function buildMountingFlange(): THREE.Group {
   });
 
   const baseShape = createRoundedRectShape(96, 64, 10);
-  baseShape.holes.push(createCirclePath(0, 0, 18));
+  baseShape.holes.push(createCirclePath(0, 0, boreR));
   for (const [x, y] of [
     [-34, -20],
     [-34, 20],
     [34, -20],
     [34, 20],
   ] as const) {
-    baseShape.holes.push(createCirclePath(x, y, 4.8));
+    baseShape.holes.push(createCirclePath(x, y, boltR));
   }
 
   const plateGeo = new THREE.ExtrudeGeometry(baseShape, {
@@ -98,35 +106,46 @@ function buildMountingFlange(): THREE.Group {
   });
   plateGeo.rotateX(-Math.PI / 2);
   const plate = new THREE.Mesh(plateGeo, steel);
+  plate.name = "Flange_Base_Plate";
   plate.position.y = 1.5;
   plate.castShadow = true;
   plate.receiveShadow = true;
   group.add(plate);
 
   // 中央加强凸台（带内台阶孔，剖切时清晰展现壁厚与台阶）
-  const bossGeo = createRingExtrude(26, 18, 12, 1.0);
+  const bossOuter = Math.max(boreR + 8, 24);
+  const bossGeo = createRingExtrude(bossOuter, boreR, bossH, 1.0);
   const boss = new THREE.Mesh(bossGeo, steel);
+  boss.name = "Central_Boss_Collar";
   boss.position.y = 13.5;
   boss.castShadow = true;
   boss.receiveShadow = true;
   group.add(boss);
 
-  const collarGeo = createRingExtrude(22.5, 16, 4.5, 0.5);
+  const collarGeo = createRingExtrude(
+    Math.max(boreR + 4.5, 20),
+    Math.max(boreR - 2, 10),
+    4.5,
+    0.5,
+  );
   const collar = new THREE.Mesh(collarGeo, darkAccent);
-  collar.position.y = 26;
+  collar.name = "Oxide_Seal_Ring";
+  collar.position.y = 14 + bossH;
   collar.castShadow = true;
   collar.receiveShadow = true;
   group.add(collar);
 
   // 四个螺栓定位套环
-  const bushingGeo = createRingExtrude(7.4, 4.8, 3.2, 0.4);
-  for (const [x, z] of [
-    [-34, -20],
-    [-34, 20],
-    [34, -20],
-    [34, 20],
-  ] as const) {
+  const bushingGeo = createRingExtrude(boltR + 2.6, boltR, 3.2, 0.4);
+  const corners: ReadonlyArray<[number, number, string]> = [
+    [-34, -20, "Bolt_Bushing_FL"],
+    [-34, 20, "Bolt_Bushing_RL"],
+    [34, -20, "Bolt_Bushing_FR"],
+    [34, 20, "Bolt_Bushing_RR"],
+  ];
+  for (const [x, z, name] of corners) {
     const bushing = new THREE.Mesh(bushingGeo, darkAccent);
+    bushing.name = name;
     bushing.position.set(x, 14, z);
     bushing.castShadow = true;
     bushing.receiveShadow = true;
@@ -176,6 +195,7 @@ function buildAnodizedHeatsink(): THREE.Group {
   });
   baseGeo.rotateX(-Math.PI / 2);
   const base = new THREE.Mesh(baseGeo, alu);
+  base.name = "Heatsink_Base_Plate";
   base.position.y = 0.8;
   base.castShadow = true;
   base.receiveShadow = true;
@@ -190,8 +210,10 @@ function buildAnodizedHeatsink(): THREE.Group {
 
   for (let i = 0; i < finCount; i++) {
     const z = -35 + i * 7;
+    const tag = String(i + 1).padStart(2, "0");
     if (Math.abs(z) + 1.1 >= coreClearR) {
       const fin = new THREE.Mesh(fullFinGeo, alu);
+      fin.name = `Cooling_Fin_${tag}`;
       fin.position.set(0, 20.5, z);
       fin.castShadow = true;
       fin.receiveShadow = true;
@@ -201,8 +223,12 @@ function buildAnodizedHeatsink(): THREE.Group {
       const segLen = Math.max(halfSpan - innerX, 2);
       const segGeo = new THREE.BoxGeometry(segLen, 24, 2.2);
       const centerX = innerX + segLen / 2;
-      for (const side of [-1, 1] as const) {
+      for (const [side, suffix] of [
+        [-1, "L"],
+        [1, "R"],
+      ] as const) {
         const seg = new THREE.Mesh(segGeo, alu);
+        seg.name = `Cooling_Fin_${tag}_${suffix}`;
         seg.position.set(side * centerX, 20.5, z);
         seg.castShadow = true;
         seg.receiveShadow = true;
@@ -226,6 +252,7 @@ function buildAnodizedHeatsink(): THREE.Group {
   ];
   const coreGeo = new THREE.LatheGeometry(coreProfile, 48);
   const core = new THREE.Mesh(coreGeo, copper);
+  core.name = "Copper_Thermal_Core";
   core.castShadow = true;
   core.receiveShadow = true;
   group.add(core);
@@ -272,6 +299,7 @@ function buildBearingHousing(): THREE.Group {
   });
   footGeo.rotateX(-Math.PI / 2);
   const foot = new THREE.Mesh(footGeo, titanium);
+  foot.name = "Mounting_Flange_Foot";
   foot.position.y = 1.2;
   foot.castShadow = true;
   foot.receiveShadow = true;
@@ -298,6 +326,7 @@ function buildBearingHousing(): THREE.Group {
   ];
   const bodyGeo = new THREE.LatheGeometry(bodyProfile, 56);
   const body = new THREE.Mesh(bodyGeo, titanium);
+  body.name = "Titanium_Housing_Body";
   body.castShadow = true;
   body.receiveShadow = true;
   group.add(body);
@@ -305,6 +334,7 @@ function buildBearingHousing(): THREE.Group {
   // 内部高精度轴承座环
   const raceGeo = createRingExtrude(16.8, 12.2, 9.5, 0.5);
   const race = new THREE.Mesh(raceGeo, chromeSteel);
+  race.name = "Hardened_Inner_Race";
   race.position.y = 36.2;
   race.castShadow = true;
   race.receiveShadow = true;
@@ -355,6 +385,7 @@ function buildHydraulicManifold(): THREE.Group {
   });
   blockGeo.rotateX(-Math.PI / 2);
   const block = new THREE.Mesh(blockGeo, blastedAlu);
+  block.name = "Aluminum_Valve_Body";
   block.position.y = 1.5;
   block.castShadow = true;
   block.receiveShadow = true;
@@ -362,8 +393,12 @@ function buildHydraulicManifold(): THREE.Group {
 
   // 顶部双黄铜阶梯阀口套筒
   const portGeo = createRingExtrude(14.5, 9.5, 8.5, 0.7);
-  for (const x of [-20, 20]) {
+  for (const [x, name] of [
+    [-20, "Brass_Port_Left"],
+    [20, "Brass_Port_Right"],
+  ] as const) {
     const port = new THREE.Mesh(portGeo, brass);
+    port.name = name;
     port.position.set(x, 40.5, 0);
     port.castShadow = true;
     port.receiveShadow = true;
@@ -373,8 +408,12 @@ function buildHydraulicManifold(): THREE.Group {
   // 侧面六角黄铜堵头
   const hexGeo = new THREE.CylinderGeometry(7.2, 7.2, 6, 6);
   hexGeo.rotateZ(Math.PI / 2);
-  for (const side of [-1, 1]) {
+  for (const [side, name] of [
+    [-1, "Brass_Hex_Plug_L"],
+    [1, "Brass_Hex_Plug_R"],
+  ] as const) {
     const plug = new THREE.Mesh(hexGeo, brass);
+    plug.name = name;
     plug.position.set(side * 47, 21, 0);
     plug.castShadow = true;
     plug.receiveShadow = true;
@@ -390,7 +429,7 @@ export const GALLERY_PRESETS: readonly GalleryPreset[] = [
     name: "CNC Mounting Flange",
     subtitle: "96 × 64 × 30 mm · 4× M9 bolt holes",
     materialLabel: "Brushed Steel",
-    build: buildMountingFlange,
+    build: () => buildMountingFlange(),
   },
   {
     id: "heatsink",

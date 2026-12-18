@@ -29,6 +29,26 @@ export interface ViewportTelemetry {
   gpuTextures: number;
 }
 
+export interface AssemblyPartNode {
+  id: string;
+  name: string;
+  materialName: string;
+  triCount: number;
+  visible: boolean;
+  highlighted: boolean;
+}
+
+interface PartEntry {
+  id: string;
+  name: string;
+  materialName: string;
+  triCount: number;
+  mesh: THREE.Mesh;
+  edgeLine: THREE.LineSegments;
+  interiorMesh: THREE.Mesh;
+  highlightMesh: THREE.Mesh;
+}
+
 export interface StudioViewportOptions {
   container: HTMLElement;
   theme?: ViewportTheme;
@@ -82,6 +102,9 @@ export class StudioViewport {
   private currentModel: THREE.Object3D | null = null;
   private edgeOverlay: THREE.Group | null = null;
   private interiorOverlay: THREE.Group | null = null;
+  private highlightOverlay: THREE.Group | null = null;
+  private partEntries: PartEntry[] = [];
+  private highlightedPartId: string | null = null;
   private currentBox = new THREE.Box3(
     new THREE.Vector3(-48, 0, -32),
     new THREE.Vector3(48, 30, 32),
@@ -217,6 +240,97 @@ export class StudioViewport {
 
   getCurrentModel(): THREE.Object3D | null {
     return this.currentModel;
+  }
+
+  getCanvas(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  isTurntableEnabled(): boolean {
+    return this.turntable;
+  }
+
+  renderOnce(): void {
+    this.controls.update();
+    this.renderer.render(this.scene, this.activeCamera);
+  }
+
+  orbitCameraBy(deltaAngleRad: number): void {
+    const center = this.controls.target;
+    const offset = this.activeCamera.position.clone().sub(center);
+    offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), deltaAngleRad);
+    this.activeCamera.position.copy(center).add(offset);
+    this.controls.update();
+  }
+
+  restoreCameraSnapshot(snapshot: {
+    position: [number, number, number];
+    target: [number, number, number];
+  }): void {
+    this.activeCamera.position.set(...snapshot.position);
+    this.controls.target.set(...snapshot.target);
+    this.activeCamera.updateProjectionMatrix();
+    this.controls.update();
+    this.renderer.render(this.scene, this.activeCamera);
+  }
+
+  getAssemblyParts(): AssemblyPartNode[] {
+    return this.partEntries.map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      materialName: entry.materialName,
+      triCount: entry.triCount,
+      visible: entry.mesh.visible,
+      highlighted: entry.id === this.highlightedPartId,
+    }));
+  }
+
+  setPartVisible(partId: string, visible: boolean): AssemblyPartNode[] {
+    const entry = this.partEntries.find((p) => p.id === partId);
+    if (!entry) return this.getAssemblyParts();
+    entry.mesh.visible = visible;
+    entry.edgeLine.visible = visible;
+    entry.interiorMesh.visible = visible;
+    if (!visible && this.highlightedPartId === partId) {
+      entry.highlightMesh.visible = false;
+      this.highlightedPartId = null;
+    }
+    this.slicer.updateContoursFromModel(this.currentModel);
+    return this.getAssemblyParts();
+  }
+
+  isolatePart(partId: string): AssemblyPartNode[] {
+    const target = this.partEntries.find((p) => p.id === partId);
+    if (!target) return this.getAssemblyParts();
+    const alreadyIsolated =
+      target.mesh.visible &&
+      this.partEntries.every((p) => p.id === partId || !p.mesh.visible);
+    for (const p of this.partEntries) {
+      const nextVis = alreadyIsolated ? true : p.id === partId;
+      p.mesh.visible = nextVis;
+      p.edgeLine.visible = nextVis;
+      p.interiorMesh.visible = nextVis;
+      if (!nextVis) p.highlightMesh.visible = false;
+    }
+    this.slicer.updateContoursFromModel(this.currentModel);
+    return this.getAssemblyParts();
+  }
+
+  showAllParts(): AssemblyPartNode[] {
+    for (const p of this.partEntries) {
+      p.mesh.visible = true;
+      p.edgeLine.visible = true;
+      p.interiorMesh.visible = true;
+    }
+    this.slicer.updateContoursFromModel(this.currentModel);
+    return this.getAssemblyParts();
+  }
+
+  setHighlightedPart(partId: string | null): void {
+    this.highlightedPartId = partId;
+    for (const p of this.partEntries) {
+      p.highlightMesh.visible = p.id === partId && p.mesh.visible;
+    }
   }
 
   setShowContours(enabled: boolean): boolean {
@@ -489,7 +603,12 @@ export class StudioViewport {
     let materials = 0;
     let textures = 0;
 
-    for (const target of [this.currentModel, this.edgeOverlay, this.interiorOverlay]) {
+    for (const target of [
+      this.currentModel,
+      this.edgeOverlay,
+      this.interiorOverlay,
+      this.highlightOverlay,
+    ]) {
       if (!target) continue;
       const stats = disposeObject3D(target);
       geometries += stats.geometries;
@@ -500,6 +619,9 @@ export class StudioViewport {
     this.currentModel = null;
     this.edgeOverlay = null;
     this.interiorOverlay = null;
+    this.highlightOverlay = null;
+    this.partEntries = [];
+    this.highlightedPartId = null;
     this.slicer.clearContours();
     return { geometries, materials, textures };
   }
@@ -513,6 +635,9 @@ export class StudioViewport {
     const interiorGroup = new THREE.Group();
     interiorGroup.name = "SliceInteriorBackface";
     interiorGroup.visible = this.slicer.hasActiveSlice();
+
+    const highlightGroup = new THREE.Group();
+    highlightGroup.name = "AssemblyHighlightOverlay";
 
     const edgeMat = new THREE.LineBasicMaterial({
       color: THEME_PALETTE[this.theme].edgeColor,
@@ -528,8 +653,21 @@ export class StudioViewport {
       side: THREE.BackSide,
     });
 
+    // 装配体悬停高亮覆盖材质：不改动原始 PBR 材质，热重载时随覆盖层统一销毁
+    const highlightMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+
     this.currentModel.updateMatrixWorld(true);
     const rootInverse = this.modelAnchor.matrixWorld.clone().invert();
+    const entries: PartEntry[] = [];
+    let partIdx = 0;
 
     this.currentModel.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
@@ -538,16 +676,50 @@ export class StudioViewport {
       const edgesGeo = new THREE.EdgesGeometry(obj.geometry, 24);
       const lines = new THREE.LineSegments(edgesGeo, edgeMat);
       lines.applyMatrix4(relMatrix);
+      lines.visible = obj.visible;
       edgeGroup.add(lines);
 
       const backMesh = new THREE.Mesh(obj.geometry.clone(), interiorMat);
       backMesh.applyMatrix4(relMatrix);
+      backMesh.visible = obj.visible;
       interiorGroup.add(backMesh);
+
+      const hlMesh = new THREE.Mesh(obj.geometry.clone(), highlightMat);
+      hlMesh.applyMatrix4(relMatrix);
+      hlMesh.visible = false;
+      hlMesh.renderOrder = 3;
+      highlightGroup.add(hlMesh);
+
+      const geo = obj.geometry;
+      const triCount = geo.index
+        ? Math.floor(geo.index.count / 3)
+        : geo.attributes.position
+          ? Math.floor(geo.attributes.position.count / 3)
+          : 0;
+      const matObj = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      const materialName =
+        matObj && typeof matObj.name === "string" && matObj.name.trim().length > 0
+          ? matObj.name.trim()
+          : "default";
+
+      entries.push({
+        id: `part-${partIdx}`,
+        name: obj.name?.trim() || `Part_${String(partIdx + 1).padStart(2, "0")}`,
+        materialName,
+        triCount,
+        mesh: obj,
+        edgeLine: lines,
+        interiorMesh: backMesh,
+        highlightMesh: hlMesh,
+      });
+      partIdx += 1;
     });
 
     this.edgeOverlay = edgeGroup;
     this.interiorOverlay = interiorGroup;
-    this.modelAnchor.add(edgeGroup, interiorGroup);
+    this.highlightOverlay = highlightGroup;
+    this.partEntries = entries;
+    this.modelAnchor.add(edgeGroup, interiorGroup, highlightGroup);
   }
 
   private updateEdgeColor(): void {
@@ -585,6 +757,9 @@ export class StudioViewport {
     if (this.interiorOverlay) {
       this.interiorOverlay.visible = active && !this.wireframe;
       this.slicer.applyToObject(this.interiorOverlay);
+    }
+    if (this.highlightOverlay) {
+      this.slicer.applyToObject(this.highlightOverlay);
     }
     this.slicer.updateContoursFromModel(this.currentModel);
   }

@@ -254,6 +254,14 @@ button,
   color: var(--accent);
 }
 
+.btn-icon.recording {
+  background: rgba(248, 113, 113, 0.18);
+  border-color: rgba(248, 113, 113, 0.5);
+  color: var(--red);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
 .btn-primary {
   padding: 5px 10px;
   border: 1px solid rgba(56, 189, 248, 0.45);
@@ -564,6 +572,8 @@ button,
   width: 294px;
   max-height: calc(100vh - 80px);
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
   z-index: 20;
   display: flex;
   flex-direction: column;
@@ -706,6 +716,73 @@ button,
   font-variant-numeric: tabular-nums;
   color: var(--accent);
   line-height: 1.4;
+}
+
+.count-tag {
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text);
+}
+
+.assembly-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 132px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+  padding-right: 2px;
+}
+
+.assembly-row {
+  display: grid;
+  grid-template-columns: 18px 1fr auto;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.04);
+  transition: background 0.1s ease, border-color 0.1s ease;
+}
+
+.assembly-row:hover {
+  background: var(--panel-hover);
+  border-color: rgba(56, 189, 248, 0.32);
+}
+
+.assembly-row.hidden-part .assembly-name {
+  opacity: 0.42;
+  text-decoration: line-through;
+}
+
+.assembly-name {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assembly-iso {
+  padding: 1px 5px;
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.assembly-iso:hover {
+  color: var(--accent);
+  border-color: rgba(56, 189, 248, 0.45);
 }
 
 .preset-list {

@@ -11,7 +11,11 @@
 [![Three.js](https://img.shields.io/badge/Three.js-WebGL2-black.svg)](https://threejs.org/)
 [![Vite](https://img.shields.io/badge/Vite-7.3-646CFF.svg)](https://vite.dev/)
 [![Node](https://img.shields.io/badge/Node-%3E%3D22-339933.svg)](https://nodejs.org/)
-[![Status](https://img.shields.io/badge/Status-开发中-yellow.svg)](#路线图)
+[![在线体验](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-GitHub%20Pages-38bdf8.svg)](https://joey-zhou.github.io/sculta-play/)
+
+<br />
+
+![sculta-play 实时金属 PBR 热重载、X/Y/Z 剖面切片、矢量工程蓝图与 3MF 导出演示](./docs/demo.gif)
 
 </div>
 
@@ -53,16 +57,16 @@ flowchart LR
 
 ---
 
-## 规划特性
+## 核心特性
 
 - **60fps 金属 PBR 工作室视口**
-  - 内置调校好的 PMREM 工作室环境贴图，精准还原 `Sculta-Pipe` 的 `mat(...)` 金属度与粗糙度，支持硬边线框叠加、`mm`/`m` 标尺网格与 `1`–`6` 标准视角快切。
+  - 内置调校好的 PMREM 工作室环境贴图，精准还原 `Sculta-Pipe` 的 `mat(...)` 金属度与粗糙度，支持硬边线框叠加、自适应 `mm`/`m` 标尺网格、明暗主题与 `1`–`6` / `O` / `F` 标准视角快切。
 - **亚 50ms `--watch` 智能体热重载**
-  - 用 `sculta-play --watch flange.sculta` 盯住 AI 正在改写的脚本：每次保存自动防抖触发本机 `sculta` 求值，经本地 WebSocket 秒推最新 `.glb`，替换 GPU 缓冲同时锁定当前相机视角不乱跳。
+  - 用 `sculta-play --watch flange.sculta` 盯住 AI 正在改写的脚本：每次保存经 40ms 防抖触发 `shell: false` 隔离求值，经本地 WebSocket 秒推最新 `.glb`，替换 GPU 缓冲同时锁定相机视角与剖切面，报错时保留上一帧有效模型。
 - **交互式三维剖面切片与 Lint 诊断浮层**
-  - 实时拖动 X/Y/Z 剖切平面检查内部孔道、间隙与壁厚，同步在界面标出 `sculta lint` 接触与干涉状态（`INTERSECTING`、`CONTACT`、`NEAR_GAP`）。
-- **工程蓝图与 3D 打印一键导出**
-  - 分屏对照 `sculta draw` 生成的矢量尺寸工程图 `.svg`，并在顶部栏一键导出 `.3mf`、`.stl` 与 `.step`。
+  - 实时拖动 X/Y/Z 硬件剖切平面并高亮呈现切面几何交线与壁厚跨度，顶栏实时展示可点击的 `sculta inspect --lint` 诊断徽章与明细（`WATER-TIGHT`、`INTERSECTING`、`CONTACT`、`NEAR_GAP`）。
+- **工程蓝图、装配体树与一键导出 / 360° 录制**
+  - 分屏缩放对照 `.svg` 矢量三视图工程图（`B`），通过装配体树单件隐藏、悬停高亮或双击隔离，工具栏一键录制 360° 转盘 `.gif`/`.webm`（`Rec ▾`）或导出 `.3mf`、`.stl`、`.step`、`.glb`、`.svg`。
 
 ---
 
@@ -96,7 +100,7 @@ pnpm run typecheck && pnpm test && pnpm run build
 - [x] **M0 — 仓库骨架与架构规范**：MIT TypeScript / Vite / Three.js 工程骨架、零依赖 CLI 参数解析与子进程隔离设计文档。
 - [x] **M1 — 60fps PBR 视口、实时剖面切片与 `--watch` 热重载桥**：`127.0.0.1` 本地 HTTP/WS 服务、40ms 防抖监听、`shell: false` + 15s 超时隔离 `sculta` 子进程、二进制 WebSocket `.glb` 推送、PMREM 金属工作室光照、严格显存回收、相机视角保持、X/Y/Z 实时剖面切片与内置 4 零件静态 GitHub Pages 展厅。
 - [x] **M2 — 交互式剖面切片、Lint 浮层与工程蓝图**：实时 X/Y/Z 硬件剖切与几何切面交线高亮、`sculta inspect --lint` 诊断徽章与浮层、可缩放 `.svg` 矢量三视图工程蓝图侧栏及 `.3mf`/`.stl`/`.step`/`.glb`/`.svg` 一键导出。
-- [ ] **M3 — 静态 GitHub Pages 在线展厅与预设**：免安装在线示例库、本地 `.glb` 拖放查看及 360° 旋转演示导出。
+- [x] **M3 — 静态 GitHub Pages 展厅、装配体树与 360° 转盘录制**：免安装 GitHub Pages 部署工作流、多零件装配体隐藏/高亮/隔离树、本地 `.glb` 拖放查看及内置零依赖 360° `.gif`/`.webm` 录制器。
 
 ---
 

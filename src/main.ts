@@ -6,18 +6,23 @@ import type {
 import type { SliceAxis, SlicerState } from "./slicer/slicer.js";
 import {
   BridgeWsClient,
+  encodeAnimatedGif,
   exportObjectTo3mf,
   exportObjectToGlb,
   exportObjectToStl,
   generateOrthographicBlueprintSvg,
+  recordTurntableGif,
+  recordTurntableWebm,
   resolveBridgeWsUrl,
   triggerBrowserDownload,
   type BridgeConnectionState,
   type ErrorServerMessage,
 } from "./ui/index.js";
 import {
+  buildMountingFlange,
   GALLERY_PRESETS,
   StudioViewport,
+  type AssemblyPartNode,
   type CameraPresetKey,
   type LengthUnit,
   type ViewportModelStats,
@@ -51,6 +56,9 @@ const bpZoomVal = mustGet<HTMLSpanElement>("bp-zoom-val");
 const bpSvgImg = mustGet<HTMLImageElement>("bp-svg-img");
 const inspector = mustGet<HTMLElement>("inspector");
 const slicerContourInfo = mustGet<HTMLDivElement>("slicer-contour-info");
+const assemblyCountEl = mustGet<HTMLSpanElement>("assembly-count");
+const assemblyListEl = mustGet<HTMLDivElement>("assembly-list");
+const btnAssemblyAll = mustGet<HTMLButtonElement>("btn-assembly-all");
 const presetList = mustGet<HTMLDivElement>("preset-list");
 const activeLabel = mustGet<HTMLSpanElement>("active-label");
 const metricTris = mustGet<HTMLSpanElement>("metric-tris");
@@ -68,6 +76,9 @@ const btnSpin = mustGet<HTMLButtonElement>("btn-spin");
 const btnUnit = mustGet<HTMLButtonElement>("btn-unit");
 const btnTheme = mustGet<HTMLButtonElement>("btn-theme");
 const btnBlueprint = mustGet<HTMLButtonElement>("btn-blueprint");
+const btnRecordMenu = mustGet<HTMLButtonElement>("btn-record-menu");
+const recordMenu = mustGet<HTMLDivElement>("record-menu");
+const recordMenuWrap = mustGet<HTMLDivElement>("record-menu-wrap");
 const btnExportMenu = mustGet<HTMLButtonElement>("btn-export-menu");
 const exportMenu = mustGet<HTMLDivElement>("export-menu");
 const exportMenuWrap = mustGet<HTMLDivElement>("export-menu-wrap");
@@ -105,6 +116,7 @@ let currentLintReport: LintReport = {
     },
   ],
 };
+let isRecording = false;
 let toastTimer: number | null = null;
 
 const viewport = new StudioViewport({
@@ -285,6 +297,55 @@ function toggleBlueprintDrawer(force?: boolean): void {
   }
 }
 
+function renderAssemblyTree(parts: readonly AssemblyPartNode[]): void {
+  assemblyCountEl.textContent = String(parts.length);
+  assemblyListEl.innerHTML = "";
+
+  for (const part of parts) {
+    const row = document.createElement("div");
+    row.className = `assembly-row${part.visible ? "" : " hidden-part"}`;
+    row.dataset.partId = part.id;
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = part.visible;
+    cb.title = `Toggle ${part.name}`;
+    cb.addEventListener("change", () => {
+      const updated = viewport.setPartVisible(part.id, cb.checked);
+      renderAssemblyTree(updated);
+      syncSlicerControls(viewport.getSlicer().getState());
+    });
+
+    const label = document.createElement("span");
+    label.className = "assembly-name";
+    label.textContent = part.name;
+    label.title = `${part.name} · ${part.materialName} (${part.triCount.toLocaleString()} tris)`;
+
+    const isoBtn = document.createElement("button");
+    isoBtn.type = "button";
+    isoBtn.className = "assembly-iso";
+    isoBtn.textContent = "Iso";
+    isoBtn.title = "Isolate / restore part";
+    isoBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const updated = viewport.isolatePart(part.id);
+      renderAssemblyTree(updated);
+      syncSlicerControls(viewport.getSlicer().getState());
+    });
+
+    row.addEventListener("mouseenter", () => viewport.setHighlightedPart(part.id));
+    row.addEventListener("mouseleave", () => viewport.setHighlightedPart(null));
+    row.addEventListener("dblclick", () => {
+      const updated = viewport.isolatePart(part.id);
+      renderAssemblyTree(updated);
+      syncSlicerControls(viewport.getSlicer().getState());
+    });
+
+    row.append(cb, label, isoBtn);
+    assemblyListEl.appendChild(row);
+  }
+}
+
 function updateStatsUi(stats: ViewportModelStats): void {
   lastModelStats = stats;
   activeLabel.textContent = stats.label;
@@ -292,6 +353,7 @@ function updateStatsUi(stats: ViewportModelStats): void {
   metricBbox.textContent = formatBbox(stats.bboxSize);
   metricReloads.textContent = String(stats.reloadCount);
   metricVram.textContent = String(stats.gpuGeometries);
+  renderAssemblyTree(viewport.getAssemblyParts());
   syncSlicerControls(viewport.getSlicer().getState());
   refreshBlueprintIfOpen();
 }
@@ -557,6 +619,80 @@ btnBpZoomOut.addEventListener("click", () => applyBlueprintZoom(bpZoom - 20));
 btnBpZoomIn.addEventListener("click", () => applyBlueprintZoom(bpZoom + 20));
 btnBpDownload.addEventListener("click", () => void handleExport("svg"));
 
+// 绑定 360° 转盘录制下拉菜单
+function closeRecordMenu(): void {
+  recordMenu.classList.add("hidden");
+  btnRecordMenu.setAttribute("aria-expanded", "false");
+}
+
+async function handleRecord(kind: "gif" | "webm"): Promise<void> {
+  if (isRecording) return;
+  isRecording = true;
+  const baseName = sanitizeBaseName(lastModelStats?.label ?? "sculta-model");
+  btnRecordMenu.classList.add("recording");
+  btnRecordMenu.textContent = "Rec 0%";
+
+  try {
+    if (kind === "gif") {
+      const gifBytes = await recordTurntableGif(viewport, {
+        width: 640,
+        height: 360,
+        frames: 60,
+        fps: 24,
+        onProgress: (ratio) => {
+          btnRecordMenu.textContent = `Rec ${Math.round(ratio * 100)}%`;
+        },
+      });
+      const fileName = `${baseName}-360.gif`;
+      triggerBrowserDownload(gifBytes, fileName, "image/gif");
+      showToast(`Recorded ${fileName} (${formatBytes(gifBytes.byteLength)})`);
+    } else {
+      const webmBytes = await recordTurntableWebm(viewport, {
+        durationMs: 4500,
+        fps: 60,
+        onProgress: (ratio) => {
+          btnRecordMenu.textContent = `Rec ${Math.round(ratio * 100)}%`;
+        },
+      });
+      const fileName = `${baseName}-360.webm`;
+      triggerBrowserDownload(webmBytes, fileName, "video/webm");
+      showToast(`Recorded ${fileName} (${formatBytes(webmBytes.byteLength)})`);
+    }
+  } catch (err) {
+    showToast(`Recording failed: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    isRecording = false;
+    btnRecordMenu.classList.remove("recording");
+    btnRecordMenu.textContent = "Rec ▾";
+  }
+}
+
+btnRecordMenu.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (isRecording) return;
+  const willOpen = recordMenu.classList.contains("hidden");
+  recordMenu.classList.toggle("hidden", !willOpen);
+  btnRecordMenu.setAttribute("aria-expanded", String(willOpen));
+  if (willOpen) {
+    closeExportMenu();
+    lintPopover.classList.add("hidden");
+  }
+});
+
+for (const item of recordMenu.querySelectorAll<HTMLButtonElement>("[data-record]")) {
+  item.addEventListener("click", () => {
+    const kind = item.dataset.record as "gif" | "webm" | undefined;
+    closeRecordMenu();
+    if (kind) void handleRecord(kind);
+  });
+}
+
+btnAssemblyAll.addEventListener("click", () => {
+  const updated = viewport.showAllParts();
+  renderAssemblyTree(updated);
+  syncSlicerControls(viewport.getSlicer().getState());
+});
+
 // 绑定多格式导出下拉菜单
 function closeExportMenu(): void {
   exportMenu.classList.add("hidden");
@@ -568,7 +704,10 @@ btnExportMenu.addEventListener("click", (e) => {
   const willOpen = exportMenu.classList.contains("hidden");
   exportMenu.classList.toggle("hidden", !willOpen);
   btnExportMenu.setAttribute("aria-expanded", String(willOpen));
-  if (willOpen) lintPopover.classList.add("hidden");
+  if (willOpen) {
+    closeRecordMenu();
+    lintPopover.classList.add("hidden");
+  }
 });
 
 for (const item of exportMenu.querySelectorAll<HTMLButtonElement>("[data-export]")) {
@@ -583,6 +722,9 @@ document.addEventListener("click", (e) => {
   const target = e.target as Node | null;
   if (target && !exportMenuWrap.contains(target)) {
     closeExportMenu();
+  }
+  if (target && !recordMenuWrap.contains(target)) {
+    closeRecordMenu();
   }
   if (
     target &&
@@ -720,6 +862,7 @@ window.addEventListener("keydown", (e) => {
     viewport.resetSlicer();
   } else if (key === "escape") {
     closeExportMenu();
+    closeRecordMenu();
     lintPopover.classList.add("hidden");
   }
 });
@@ -803,8 +946,16 @@ declare global {
       viewport: StudioViewport;
       loadPreset: (id: string) => void;
       toggleBlueprint: (open?: boolean) => void;
+      applyFlangeVariant: (params: {
+        boreRadius?: number;
+        boltRadius?: number;
+        bossHeight?: number;
+        evalMs?: number;
+      }) => void;
       getStats: () => ViewportModelStats | null;
       getLint: () => LintReport;
+      generateBlueprintSvg: () => string | null;
+      encodeAnimatedGif: typeof encodeAnimatedGif;
     };
   }
 }
@@ -813,6 +964,27 @@ window.__scultaPlay = {
   viewport,
   loadPreset: (id: string) => loadPreset(id, false),
   toggleBlueprint: (open?: boolean) => toggleBlueprintDrawer(open),
+  applyFlangeVariant: (params) => {
+    const mesh = buildMountingFlange(params);
+    const stats = viewport.mountObject(mesh, {
+      preserveCamera: true,
+      label: "flange.sculta",
+    });
+    evalPill.classList.remove("hidden");
+    evalMsEl.textContent = `${(params.evalMs ?? 3.9).toFixed(1)} ms`;
+    setStatusBadge("connected", "WATCH · flange.sculta");
+    updateStatsUi(stats);
+  },
   getStats: () => lastModelStats,
   getLint: () => currentLintReport,
+  generateBlueprintSvg: () => {
+    const model = viewport.getCurrentModel();
+    if (!model) return null;
+    return generateOrthographicBlueprintSvg(model, {
+      label: lastModelStats?.label ?? "Model",
+      unit: currentUnit,
+      ...(lastModelStats ? { triCount: lastModelStats.triCount } : {}),
+    });
+  },
+  encodeAnimatedGif,
 };

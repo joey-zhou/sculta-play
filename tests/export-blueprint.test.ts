@@ -1,11 +1,14 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import {
+  buildMedianCutPalette,
   buildStoredZip,
   computeCrc32,
+  encodeAnimatedGif,
   exportObjectTo3mf,
   exportObjectToStl,
   generateOrthographicBlueprintSvg,
+  lzwCompress,
 } from "../src/ui/index.js";
 import { disposeObject3D, GALLERY_PRESETS } from "../src/viewport/index.js";
 
@@ -82,5 +85,50 @@ describe("Client 3MF / STL exporters & orthographic SVG blueprint generator", ()
     expect(svg).toContain('class="bp-edge" d="M');
 
     disposeObject3D(flange);
+  });
+
+  it("encodes valid GIF89a multi-frame animations with Median-Cut palette and LZW compression", () => {
+    const w = 16;
+    const h = 12;
+    const frameA = new Uint8Array(w * h * 4);
+    const frameB = new Uint8Array(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      const off = i * 4;
+      frameA[off] = (i * 7) & 255;
+      frameA[off + 1] = 140;
+      frameA[off + 2] = 220;
+      frameA[off + 3] = 255;
+
+      frameB[off] = 230;
+      frameB[off + 1] = (i * 11) & 255;
+      frameB[off + 2] = 60;
+      frameB[off + 3] = 255;
+    }
+
+    const palette = buildMedianCutPalette(frameA, 256);
+    expect(palette.length).toBe(768);
+
+    const compressed = lzwCompress(new Uint8Array(w * h).fill(3), 8);
+    expect(compressed[0]).toBe(8);
+    expect(compressed[compressed.length - 1]).toBe(0);
+
+    const gif = encodeAnimatedGif(
+      [
+        { rgba: frameA, delayMs: 40 },
+        { rgba: frameB, delayMs: 40 },
+      ],
+      { width: w, height: h, loopCount: 0, dither: true },
+    );
+
+    const head = new TextDecoder("ascii").decode(gif.subarray(0, 6));
+    expect(head).toBe("GIF89a");
+    const view = new DataView(gif.buffer, gif.byteOffset, gif.byteLength);
+    expect(view.getUint16(6, true)).toBe(w);
+    expect(view.getUint16(8, true)).toBe(h);
+    // NETSCAPE2.0 无限循环扩展与 0x3B 结尾符
+    expect(new TextDecoder("ascii").decode(gif.subarray(16, 27))).toBe(
+      "NETSCAPE2.0",
+    );
+    expect(gif[gif.length - 1]).toBe(0x3b);
   });
 });

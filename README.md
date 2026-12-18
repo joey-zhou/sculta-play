@@ -11,7 +11,11 @@
 [![Three.js](https://img.shields.io/badge/Three.js-WebGL2-black.svg)](https://threejs.org/)
 [![Vite](https://img.shields.io/badge/Vite-7.3-646CFF.svg)](https://vite.dev/)
 [![Node](https://img.shields.io/badge/Node-%3E%3D22-339933.svg)](https://nodejs.org/)
-[![Status](https://img.shields.io/badge/Status-Active%20Development-yellow.svg)](#roadmap)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-38bdf8.svg)](https://joey-zhou.github.io/sculta-play/)
+
+<br />
+
+![sculta-play live PBR hot-reload, X/Y/Z cross-section slicer, orthographic SVG blueprint, and 3MF export demo](./docs/demo.gif)
 
 </div>
 
@@ -53,16 +57,16 @@ See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) for the local WebSocket proto
 
 ---
 
-## Planned Features
+## Key Features
 
 - **60fps Metallic PBR Viewport**
-  - Calibrated studio HDRI reflections (PMREM) faithfully rendering `Sculta-Pipe` `mat(...)` metallic/roughness factors, crisp edge-crease overlays, grid scales in `mm` / `m`, and instant orbit/orthographic presets (`1`–`6` hotkeys).
+  - Calibrated studio HDRI reflections (PMREM) faithfully rendering `Sculta-Pipe` `mat(...)` metallic/roughness factors, crisp edge-crease overlays, adaptive `mm` / `m` grids, dark/light studio themes, and instant orbit/orthographic presets (`1`–`6`, `O`, `F`).
 - **Sub-50ms `--watch` Agent Hot-Reload**
-  - Point `sculta-play --watch flange.sculta` at the script your AI coding agent is editing. Every save triggers debounced subprocess evaluation, diffs diagnostics, and seamlessly swaps the GPU buffer without resetting your camera angle.
+  - Point `sculta-play --watch flange.sculta` at the script your AI coding agent is editing. Every save triggers 40ms-debounced isolated subprocess evaluation (`shell: false`, 15s timeout), preserves your camera angle and clipping planes, and surfaces non-destructive syntax diagnostics without clearing the last valid mesh.
 - **Interactive 3D Cross-Section Slicer & Lint HUD**
-  - Drag X/Y/Z clipping planes in real time to verify clearances, threaded bores, and thin walls, with inline `sculta lint` contact/gap badges (`INTERSECTING`, `CONTACT`, `NEAR_GAP`).
-- **Blueprint & 3D-Print Exporter**
-  - Toggle side-by-side dimensioned `.svg` technical drawings (`sculta draw`) and export print-ready `.3mf`, `.stl`, or CAD-ready `.step` directly from the toolbar.
+  - Drag X/Y/Z hardware clipping planes in real time with glowing geometric cut-contour highlight edges, cutaway interior contrast, live millimeter span readout, and clickable `sculta inspect --lint` diagnostics (`WATER-TIGHT`, `INTERSECTING`, `CONTACT`, `NEAR_GAP`).
+- **Blueprint Drawer, Assembly Tree & One-Click Export**
+  - Toggle side-by-side zoomable dimensioned `.svg` engineering blueprints (`B`), inspect/hide/isolate individual sub-parts via the Assembly Tree, record 360° turntable `.gif`/`.webm` loops for your READMEs (`Rec ▾`), and export `.3mf`, `.stl`, `.step`, `.glb`, or `.svg` in one click.
 
 ---
 
@@ -96,7 +100,7 @@ pnpm run typecheck && pnpm test && pnpm run build
 - [x] **M0 — Repository Scaffold & Architecture**: MIT TypeScript/Vite/Three.js skeleton, zero-dependency CLI argument parser, and subprocess isolation spec.
 - [x] **M1 — 60fps PBR Viewport, Section Slicer & `--watch` Hot-Reload Bridge**: Local `127.0.0.1` HTTP/WS bridge, 40ms debounced watcher, isolated `sculta` subprocess runner (`shell: false`, 15s timeout), binary WebSocket `.glb` streaming, PMREM metallic studio lighting, VRAM disposal hygiene, persistent camera state, live X/Y/Z cross-section slicer, and static GitHub Pages gallery with 4 built-in metallic parts + drag-and-drop `.glb`.
 - [x] **M2 — Interactive Section Slicer, Lint HUD & Blueprints**: Real-time X/Y/Z clipping planes with geometric cut-contour edge highlighting, `sculta inspect --lint` diagnostic popover, side-by-side zoomable `.svg` engineering blueprint drawer (`sculta draw` or client 3-view projection), and one-click `.3mf`/`.stl`/`.step`/`.glb`/`.svg` export.
-- [ ] **M3 — Static GitHub Pages Playground & Presets**: Hosted zero-install browser gallery with interactive sample parts, drag-and-drop `.glb` inspection, and turntable GIF/MP4 capture.
+- [x] **M3 — Static GitHub Pages Playground, Assembly Tree & 360° Recorder**: Hosted zero-install browser gallery workflow (`dist/web`), interactive multi-part Assembly Tree (hide/highlight/isolate), drag-and-drop `.glb` inspection, and built-in zero-dependency 360° turntable `.gif` / `.webm` recorder.
 
 ---
 
