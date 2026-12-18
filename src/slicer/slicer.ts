@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { disposeObject3D } from "../viewport/disposal.js";
+import { extractSectionContours } from "./contour.js";
 
 export type SliceAxis = "x" | "y" | "z";
 
@@ -24,6 +25,11 @@ export interface SliceBounds {
   max: [number, number, number];
 }
 
+export interface ContourMetrics {
+  segmentCount: number;
+  span2d: [number, number] | null;
+}
+
 const AXES: readonly SliceAxis[] = ["x", "y", "z"];
 
 const AXIS_INDEX: Record<SliceAxis, 0 | 1 | 2> = {
@@ -36,6 +42,12 @@ const AXIS_COLORS: Record<SliceAxis, number> = {
   x: 0xf97316,
   y: 0x22c55e,
   z: 0x38bdf8,
+};
+
+const CONTOUR_COLORS: Record<SliceAxis, number> = {
+  x: 0xffb36b,
+  y: 0x6ee7b7,
+  z: 0x7dd3fc,
 };
 
 export function createDefaultSlicerState(): SlicerState {
@@ -88,6 +100,13 @@ export class SectionSlicer {
 
   readonly helperGroup = new THREE.Group();
   private readonly guides: Record<SliceAxis, THREE.Group>;
+  private readonly contourLines: Record<SliceAxis, THREE.LineSegments>;
+  private readonly contourMetrics: Record<SliceAxis, ContourMetrics> = {
+    x: { segmentCount: 0, span2d: null },
+    y: { segmentCount: 0, span2d: null },
+    z: { segmentCount: 0, span2d: null },
+  };
+  private showContours = true;
   private readonly onChange: (() => void) | undefined;
 
   constructor(onChange?: () => void) {
@@ -98,7 +117,19 @@ export class SectionSlicer {
       y: this.createAxisGuide("y"),
       z: this.createAxisGuide("z"),
     };
-    this.helperGroup.add(this.guides.x, this.guides.y, this.guides.z);
+    this.contourLines = {
+      x: this.createContourLines("x"),
+      y: this.createContourLines("y"),
+      z: this.createContourLines("z"),
+    };
+    this.helperGroup.add(
+      this.guides.x,
+      this.guides.y,
+      this.guides.z,
+      this.contourLines.x,
+      this.contourLines.y,
+      this.contourLines.z,
+    );
     this.syncPlanesAndGuides();
   }
 
@@ -115,6 +146,27 @@ export class SectionSlicer {
       min: [...this.bounds.min],
       max: [...this.bounds.max],
     };
+  }
+
+  getContourMetrics(axis: SliceAxis): ContourMetrics {
+    const m = this.contourMetrics[axis];
+    return {
+      segmentCount: m.segmentCount,
+      span2d: m.span2d ? [m.span2d[0], m.span2d[1]] : null,
+    };
+  }
+
+  setShowContours(enabled: boolean): boolean {
+    this.showContours = enabled;
+    for (const axis of AXES) {
+      this.contourLines[axis].visible = enabled && this.state[axis].enabled;
+    }
+    this.onChange?.();
+    return this.showContours;
+  }
+
+  getShowContours(): boolean {
+    return this.showContours;
   }
 
   hasActiveSlice(): boolean {
@@ -171,6 +223,7 @@ export class SectionSlicer {
       this.state[axis] = defaults[axis];
     }
     this.syncPlanesAndGuides();
+    this.clearContours();
     this.onChange?.();
   }
 
@@ -188,8 +241,75 @@ export class SectionSlicer {
     });
   }
 
+  // 重算每个已启用剖面的精确高亮轮廓交线，并同步释放旧 BufferGeometry 防止显存增长
+  updateContoursFromModel(root: THREE.Object3D | null): void {
+    for (const axis of AXES) {
+      const lineObj = this.contourLines[axis];
+      const enabled = this.state[axis].enabled && this.showContours && root !== null;
+      if (!enabled || !root) {
+        lineObj.visible = false;
+        this.contourMetrics[axis] = { segmentCount: 0, span2d: null };
+        this.replaceLineGeometry(lineObj, new Float32Array(0));
+        continue;
+      }
+
+      const result = extractSectionContours(root, this.planes[axis]);
+      this.contourMetrics[axis] = {
+        segmentCount: result.segmentCount,
+        span2d: result.span2d,
+      };
+      this.replaceLineGeometry(lineObj, result.positions);
+      lineObj.visible = result.segmentCount > 0;
+
+      // 多轴同时剖切时，用其余激活平面对当前轴的高亮交线进行裁剪
+      const otherPlanes: THREE.Plane[] = [];
+      for (const other of AXES) {
+        if (other !== axis && this.state[other].enabled) {
+          otherPlanes.push(this.planes[other]);
+        }
+      }
+      const mat = lineObj.material as THREE.LineBasicMaterial;
+      mat.clippingPlanes = otherPlanes;
+      mat.needsUpdate = true;
+    }
+  }
+
+  clearContours(): void {
+    for (const axis of AXES) {
+      this.contourLines[axis].visible = false;
+      this.contourMetrics[axis] = { segmentCount: 0, span2d: null };
+      this.replaceLineGeometry(this.contourLines[axis], new Float32Array(0));
+    }
+  }
+
   dispose(): void {
     disposeObject3D(this.helperGroup);
+  }
+
+  private replaceLineGeometry(
+    lineObj: THREE.LineSegments,
+    positions: Float32Array,
+  ): void {
+    const oldGeo = lineObj.geometry;
+    const nextGeo = new THREE.BufferGeometry();
+    nextGeo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    lineObj.geometry = nextGeo;
+    oldGeo.dispose();
+  }
+
+  private createContourLines(axis: SliceAxis): THREE.LineSegments {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(0), 3));
+    const mat = new THREE.LineBasicMaterial({
+      color: CONTOUR_COLORS[axis],
+      transparent: true,
+      opacity: 0.98,
+    });
+    const lines = new THREE.LineSegments(geo, mat);
+    lines.name = `SliceContour-${axis}`;
+    lines.visible = false;
+    lines.renderOrder = 4;
+    return lines;
   }
 
   private createAxisGuide(axis: SliceAxis): THREE.Group {
@@ -202,7 +322,7 @@ export class SectionSlicer {
     const fillMat = new THREE.MeshBasicMaterial({
       color,
       transparent: true,
-      opacity: 0.08,
+      opacity: 0.06,
       side: THREE.DoubleSide,
       depthWrite: false,
     });

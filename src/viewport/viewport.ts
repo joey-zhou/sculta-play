@@ -215,6 +215,16 @@ export class StudioViewport {
     return this.slicer;
   }
 
+  getCurrentModel(): THREE.Object3D | null {
+    return this.currentModel;
+  }
+
+  setShowContours(enabled: boolean): boolean {
+    const next = this.slicer.setShowContours(enabled);
+    this.slicer.updateContoursFromModel(this.currentModel);
+    return next;
+  }
+
   setSliceAxis(axis: SliceAxis, patch: Partial<AxisSliceState>): void {
     this.slicer.setAxis(axis, patch);
   }
@@ -490,6 +500,7 @@ export class StudioViewport {
     this.currentModel = null;
     this.edgeOverlay = null;
     this.interiorOverlay = null;
+    this.slicer.clearContours();
     return { geometries, materials, textures };
   }
 
@@ -575,6 +586,7 @@ export class StudioViewport {
       this.interiorOverlay.visible = active && !this.wireframe;
       this.slicer.applyToObject(this.interiorOverlay);
     }
+    this.slicer.updateContoursFromModel(this.currentModel);
   }
 
   private rebuildGrid(): void {

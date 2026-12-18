@@ -36,9 +36,14 @@
           <div id="eval-pill" class="pill pill-mono hidden" title="Last evaluation time">
             <span id="eval-ms">0.0 ms</span>
           </div>
-          <div id="lint-pill" class="pill pill-lint hidden" title="Manifold status">
+          <button
+            id="lint-pill"
+            class="pill pill-lint"
+            type="button"
+            title="Inspect geometry lint diagnostics (L)"
+          >
             <span id="lint-text">WATER-TIGHT</span>
-          </div>
+          </button>
         </div>
 
         <div class="bar-group bar-center" role="toolbar" aria-label="Camera views">
@@ -61,14 +66,56 @@
           <button id="btn-unit" class="btn-icon" title="Toggle mm / m">mm</button>
           <button id="btn-theme" class="btn-icon" title="Toggle Dark / Light (T)">Light</button>
           <span class="bar-sep"></span>
-          <button id="btn-export-glb" class="btn-primary" title="Download current mesh as .glb">
-            Export .glb
+          <button id="btn-blueprint" class="btn-icon" title="Toggle SVG Blueprint (B)">
+            Blueprint
           </button>
+          <div id="export-menu-wrap" class="dropdown-wrap">
+            <button
+              id="btn-export-menu"
+              class="btn-primary"
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded="false"
+            >
+              Export ▾
+            </button>
+            <div id="export-menu" class="dropdown-menu hidden" role="menu">
+              <button class="dropdown-item" data-export="3mf" role="menuitem" type="button">
+                <span class="exp-ext">.3mf</span>
+                <span class="exp-desc">3D Print (mm)</span>
+              </button>
+              <button class="dropdown-item" data-export="stl" role="menuitem" type="button">
+                <span class="exp-ext">.stl</span>
+                <span class="exp-desc">Binary Mesh</span>
+              </button>
+              <button class="dropdown-item" data-export="step" role="menuitem" type="button">
+                <span class="exp-ext">.step</span>
+                <span class="exp-desc">CAD B-Rep (sculta)</span>
+              </button>
+              <button class="dropdown-item" data-export="glb" role="menuitem" type="button">
+                <span class="exp-ext">.glb</span>
+                <span class="exp-desc">Web 3D PBR</span>
+              </button>
+              <button class="dropdown-item" data-export="svg" role="menuitem" type="button">
+                <span class="exp-ext">.svg</span>
+                <span class="exp-desc">Vector Blueprint</span>
+              </button>
+            </div>
+          </div>
           <button id="btn-toggle-panel" class="btn-icon active" title="Toggle Inspector">
             Panel
           </button>
         </div>
       </header>
+
+      <section id="lint-popover" class="hidden" aria-label="Lint diagnostics">
+        <div class="popover-head">
+          <span class="section-title">Geometry Lint</span>
+          <span id="lint-source-chip" class="label-chip">MANIFOLD CHECK</span>
+          <button id="btn-lint-close" class="btn-ghost" type="button" aria-label="Close">×</button>
+        </div>
+        <div id="lint-findings" class="lint-list"></div>
+      </section>
 
       <div id="error-banner" class="hidden" role="alert">
         <div class="error-head">
@@ -83,13 +130,42 @@
         <pre id="error-stderr" class="error-stderr hidden"></pre>
       </div>
 
+      <aside id="blueprint-drawer" class="hidden" aria-label="SVG Engineering Blueprint">
+        <div class="bp-head">
+          <div class="bp-head-left">
+            <span class="section-title">Engineering Blueprint</span>
+            <span id="bp-source-badge" class="bp-badge">ORTHO 3-VIEW</span>
+          </div>
+          <div class="bp-head-actions">
+            <button id="btn-bp-zoom-out" class="btn-ghost" type="button" title="Zoom out">−</button>
+            <span id="bp-zoom-val" class="bp-zoom-val">100%</span>
+            <button id="btn-bp-zoom-in" class="btn-ghost" type="button" title="Zoom in">+</button>
+            <button id="btn-bp-download" class="btn-ghost" type="button">Save .svg</button>
+            <button id="btn-bp-close" class="btn-ghost" type="button" aria-label="Close">×</button>
+          </div>
+        </div>
+        <div id="bp-canvas-wrap" class="bp-canvas-wrap">
+          <img id="bp-svg-img" class="bp-svg-img" alt="Dimensioned orthographic SVG blueprint" />
+        </div>
+      </aside>
+
       <aside id="inspector" aria-label="Inspector panel">
         <section class="panel-section">
           <div class="section-head">
             <span class="section-title">Cross-Section Slicer</span>
-            <button id="btn-slicer-reset" class="btn-ghost" type="button" title="Reset slicer (R)">
-              Reset
-            </button>
+            <div class="section-actions">
+              <button
+                id="btn-slicer-contour"
+                class="btn-ghost active"
+                type="button"
+                title="Highlight geometric cut contours"
+              >
+                Cut Edge
+              </button>
+              <button id="btn-slicer-reset" class="btn-ghost" type="button" title="Reset slicer (R)">
+                Reset
+              </button>
+            </div>
           </div>
 
           <div class="slicer-row" data-axis="x">
@@ -121,6 +197,8 @@
             <span id="slice-z-val" class="axis-val">0.0 mm</span>
             <button id="slice-z-flip" class="btn-flip" type="button" title="Flip Z clip side">⇄</button>
           </div>
+
+          <div id="slicer-contour-info" class="contour-readout hidden"></div>
         </section>
 
         <section class="panel-section">
@@ -164,12 +242,14 @@
         </section>
       </aside>
 
+      <div id="toast" class="hidden" role="status" aria-live="polite"></div>
+
       <footer id="hud-hint">
         <span>Drag: Orbit</span>
         <span>Right-Drag: Pan</span>
         <span>1–6: Views</span>
-        <span>W: Wire</span>
-        <span>E: Edges</span>
+        <span>B: Blueprint</span>
+        <span>L: Lint</span>
         <span>R: Reset Slice</span>
       </footer>
     </div>

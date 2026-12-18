@@ -5,6 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   encodeGlbFrame,
+  SUPPORTED_EXPORT_FORMATS,
+  type ExportFormat,
   type ServerMessage,
 } from "./protocol.js";
 import { ScultaRunner, type EvalFailure, type EvalSuccess } from "./runner.js";
@@ -26,6 +28,14 @@ const MIME_TYPES: Record<string, string> = {
   ".woff2": "font/woff2",
 };
 
+const EXPORT_CONTENT_TYPES: Record<ExportFormat, string> = {
+  "3mf": "model/3mf",
+  stl: "model/stl",
+  step: "application/step",
+  glb: "model/gltf-binary",
+  svg: "image/svg+xml; charset=utf-8",
+};
+
 export interface BridgeServerOptions {
   version: string;
   port: number;
@@ -35,6 +45,7 @@ export interface BridgeServerOptions {
   scultaArgsPrefix?: readonly string[];
   debounceMs?: number;
   timeoutMs?: number;
+  runInspectLint?: boolean;
   webRootDir?: string;
   onLog?: (line: string) => void;
 }
@@ -50,12 +61,14 @@ export interface BridgeServerHandle {
 interface LastGoodState {
   seq: number;
   file: string;
+  source: string;
   evalMs: number;
   glb: Buffer;
   svg: string | null;
   triCount: number | null;
   bbox: EvalSuccess["bbox"];
   lint: EvalSuccess["lint"];
+  lintReport: EvalSuccess["lintReport"];
   timestamp: number;
 }
 
@@ -63,6 +76,10 @@ function defaultWebRootDir(): string {
   const currentDir = path.dirname(fileURLToPath(import.meta.url));
   // 编译后位于 dist/bridge/server.js，静态前端产物位于 dist/web
   return path.resolve(currentDir, "..", "web");
+}
+
+function isExportFormat(value: string | null): value is ExportFormat {
+  return value !== null && (SUPPORTED_EXPORT_FORMATS as readonly string[]).includes(value);
 }
 
 export async function startBridgeServer(
@@ -75,6 +92,7 @@ export async function startBridgeServer(
     scultaBin: options.scultaBin,
     ...(options.scultaArgsPrefix ? { scultaArgsPrefix: options.scultaArgsPrefix } : {}),
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options.runInspectLint !== undefined ? { runInspectLint: options.runInspectLint } : {}),
   });
 
   let seq = 0;
@@ -119,12 +137,14 @@ export async function startBridgeServer(
       lastGood = {
         seq: currentSeq,
         file: targetLabel,
+        source,
         evalMs: result.evalMs,
         glb: result.glb,
         svg: result.svg,
         triCount: result.triCount,
         bbox: result.bbox,
         lint: result.lint,
+        lintReport: result.lintReport,
         timestamp: Date.now(),
       };
       const meshMeta: ServerMessage = {
@@ -137,12 +157,21 @@ export async function startBridgeServer(
         bbox: lastGood.bbox,
         hasSvg: lastGood.svg !== null,
         lint: lastGood.lint,
+        lintReport: lastGood.lintReport,
         timestamp: lastGood.timestamp,
       };
       wsServer.broadcastJson(meshMeta);
       wsServer.broadcastBinary(encodeGlbFrame(lastGood.seq, lastGood.glb));
+      if (lastGood.svg) {
+        wsServer.broadcastJson({
+          type: "svg",
+          seq: lastGood.seq,
+          file: lastGood.file,
+          svg: lastGood.svg,
+        });
+      }
       options.onLog?.(
-        `[eval #${lastGood.seq}] ${targetLabel} ok in ${lastGood.evalMs}ms (${lastGood.glb.byteLength} bytes, ${lastGood.triCount ?? "?"} tris)`,
+        `[eval #${lastGood.seq}] ${targetLabel} ok in ${lastGood.evalMs}ms (${lastGood.glb.byteLength} bytes, ${lastGood.triCount ?? "?"} tris, ${lastGood.lint})`,
       );
       return;
     }
@@ -220,6 +249,7 @@ export async function startBridgeServer(
       mode: options.watch ? "watch" : "preview",
       file: targetLabel,
       watchActive: Boolean(options.watch && targetAbs),
+      exportFormats: targetAbs ? [...SUPPORTED_EXPORT_FORMATS] : [],
     });
     if (lastGood) {
       client.sendJson({
@@ -232,9 +262,18 @@ export async function startBridgeServer(
         bbox: lastGood.bbox,
         hasSvg: lastGood.svg !== null,
         lint: lastGood.lint,
+        lintReport: lastGood.lintReport,
         timestamp: lastGood.timestamp,
       });
       client.sendBinary(encodeGlbFrame(lastGood.seq, lastGood.glb));
+      if (lastGood.svg) {
+        client.sendJson({
+          type: "svg",
+          seq: lastGood.seq,
+          file: lastGood.file,
+          svg: lastGood.svg,
+        });
+      }
     }
     if (lastError) {
       client.sendJson({
@@ -252,6 +291,62 @@ export async function startBridgeServer(
     }
   }
 
+  async function handleExportRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    queryString: string,
+  ): Promise<void> {
+    const params = new URLSearchParams(queryString);
+    const fmt = params.get("format")?.toLowerCase() ?? null;
+    if (!isExportFormat(fmt)) {
+      res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(
+        JSON.stringify({
+          error: `Unsupported export format. Allowed: ${SUPPORTED_EXPORT_FORMATS.join(", ")}`,
+        }),
+      );
+      return;
+    }
+
+    if (!lastGood || !targetAbs) {
+      res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ error: "No active evaluated .sculta model to export." }));
+      return;
+    }
+
+    const baseName = lastGood.file.replace(/\.sculta$/i, "").replace(/[^a-zA-Z0-9._-]+/g, "-");
+    const sendArtifact = (data: Buffer): void => {
+      res.writeHead(200, {
+        "Content-Type": EXPORT_CONTENT_TYPES[fmt],
+        "Content-Length": String(data.byteLength),
+        "Content-Disposition": `attachment; filename="${baseName}.${fmt}"`,
+        "Cache-Control": "no-store",
+      });
+      res.end(req.method === "HEAD" ? undefined : data);
+    };
+
+    if (fmt === "glb") {
+      sendArtifact(lastGood.glb);
+      return;
+    }
+    if (fmt === "svg" && lastGood.svg) {
+      sendArtifact(Buffer.from(lastGood.svg, "utf8"));
+      return;
+    }
+
+    const exported = await runner.exportArtifact(
+      lastGood.source,
+      fmt,
+      path.dirname(targetAbs),
+    );
+    if (!exported.ok) {
+      res.writeHead(422, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ error: exported.summary }));
+      return;
+    }
+    sendArtifact(exported.data);
+  }
+
   async function handleHttpRequest(
     req: IncomingMessage,
     res: ServerResponse,
@@ -263,7 +358,8 @@ export async function startBridgeServer(
     }
 
     const rawUrl = req.url ?? "/";
-    const pathname = decodeURIComponent(rawUrl.split("?")[0] ?? "/");
+    const [rawPath = "/", queryString = ""] = rawUrl.split("?");
+    const pathname = decodeURIComponent(rawPath);
 
     if (pathname === "/api/health") {
       const payload = JSON.stringify({
@@ -274,6 +370,8 @@ export async function startBridgeServer(
         clients: wsServer.clientCount,
         seq,
         hasModel: lastGood !== null,
+        hasSvg: Boolean(lastGood?.svg),
+        lint: lastGood?.lint ?? null,
         lastError: lastError?.summary ?? null,
       });
       res.writeHead(200, {
@@ -281,6 +379,11 @@ export async function startBridgeServer(
         "Cache-Control": "no-store",
       });
       res.end(req.method === "HEAD" ? undefined : payload);
+      return;
+    }
+
+    if (pathname === "/api/export") {
+      await handleExportRequest(req, res, queryString);
       return;
     }
 

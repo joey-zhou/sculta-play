@@ -131,6 +131,7 @@ export async function main(
       scultaBin: opts.scultaBin,
       timeoutMs: opts.timeoutMs,
       debounceMs: opts.debounceMs,
+      runInspectLint: true,
       onLog: (line) => console.log(line),
     });
 

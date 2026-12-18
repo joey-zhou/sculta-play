@@ -21,7 +21,34 @@ export type LintStatus =
   | "INTERSECTING"
   | "CONTACT"
   | "NEAR_GAP"
+  | "DISJOINT"
+  | "NON_MANIFOLD"
   | "UNKNOWN";
+
+export interface LintFinding {
+  status: LintStatus;
+  severity: "ok" | "info" | "warning" | "error";
+  code: string;
+  message: string;
+  parts?: [string, string];
+  valueMm?: number;
+}
+
+export interface LintReport {
+  status: LintStatus;
+  watertight: boolean;
+  findings: LintFinding[];
+}
+
+export type ExportFormat = "3mf" | "stl" | "step" | "glb" | "svg";
+
+export const SUPPORTED_EXPORT_FORMATS: readonly ExportFormat[] = [
+  "3mf",
+  "stl",
+  "step",
+  "glb",
+  "svg",
+];
 
 export type ServerMessage =
   | {
@@ -30,6 +57,7 @@ export type ServerMessage =
       mode: "watch" | "preview";
       file: string | null;
       watchActive: boolean;
+      exportFormats: ExportFormat[];
     }
   | {
       type: "evaluating";
@@ -47,6 +75,7 @@ export type ServerMessage =
       bbox: BBox3D | null;
       hasSvg: boolean;
       lint: LintStatus;
+      lintReport: LintReport;
       timestamp: number;
     }
   | {

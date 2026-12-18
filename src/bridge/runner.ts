@@ -7,6 +7,9 @@ import {
   inspectGlbStats,
   type BBox3D,
   type DiagnosticIssue,
+  type ExportFormat,
+  type LintFinding,
+  type LintReport,
   type LintStatus,
 } from "./protocol.js";
 
@@ -18,6 +21,7 @@ export interface RunnerOptions {
   scultaArgsPrefix?: readonly string[];
   timeoutMs?: number;
   drawBlueprint?: boolean;
+  runInspectLint?: boolean;
   cacheDir?: string;
 }
 
@@ -29,6 +33,7 @@ export interface EvalSuccess {
   triCount: number | null;
   bbox: BBox3D | null;
   lint: LintStatus;
+  lintReport: LintReport;
   stdout: string;
   stderr: string;
 }
@@ -44,6 +49,10 @@ export interface EvalFailure {
 }
 
 export type EvalResult = EvalSuccess | EvalFailure;
+
+export type ExportResult =
+  | { ok: true; data: Buffer; evalMs: number }
+  | { ok: false; summary: string; exitCode: number | null; timedOut: boolean };
 
 // 解析 sculta / Rust 风格错误中的行列号与说明，供前端红色错误浮条定位
 export function parseScultaDiagnostics(
@@ -174,10 +183,180 @@ export function parseScultaDiagnostics(
   };
 }
 
+const LINT_PRIORITY: Record<LintStatus, number> = {
+  NON_MANIFOLD: 6,
+  INTERSECTING: 5,
+  NEAR_GAP: 4,
+  DISJOINT: 3,
+  CONTACT: 2,
+  "WATER-TIGHT": 1,
+  UNKNOWN: 0,
+};
+
+function normalizeLintToken(raw: string): LintStatus {
+  const upper = raw.trim().toUpperCase().replace(/[\s-]+/g, "_");
+  if (upper === "WATER_TIGHT" || upper === "WATERTIGHT" || upper === "WT_OK") {
+    return "WATER-TIGHT";
+  }
+  if (upper === "INTERSECTING" || upper === "OVERLAP") return "INTERSECTING";
+  if (upper === "NEAR_GAP" || upper === "NEARGAP") return "NEAR_GAP";
+  if (upper === "CONTACT") return "CONTACT";
+  if (upper === "DISJOINT") return "DISJOINT";
+  if (upper === "NON_MANIFOLD" || upper === "NONMANIFOLD" || upper === "OPEN_SHELL") {
+    return "NON_MANIFOLD";
+  }
+  return "UNKNOWN";
+}
+
+function severityForStatus(status: LintStatus): LintFinding["severity"] {
+  if (status === "INTERSECTING" || status === "NON_MANIFOLD") return "error";
+  if (status === "NEAR_GAP" || status === "DISJOINT") return "warning";
+  if (status === "CONTACT") return "info";
+  return "ok";
+}
+
+// 兼容解析 sculta inspect --lint 的 JSON 输出或结构化文本输出
+export function parseScultaLint(
+  stdout: string,
+  stderr = "",
+  fallbackWatertight = true,
+): LintReport {
+  const findings: LintFinding[] = [];
+  let watertight = fallbackWatertight;
+
+  const trimmed = stdout.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown> | unknown[];
+      const obj = Array.isArray(parsed) ? { findings: parsed } : parsed;
+      if (typeof obj.watertight === "boolean") {
+        watertight = obj.watertight;
+        if (!watertight) {
+          findings.push({
+            status: "NON_MANIFOLD",
+            severity: "error",
+            code: "NON_MANIFOLD",
+            message: "Mesh contains open boundary or non-manifold edges.",
+          });
+        }
+      }
+      const list = Array.isArray(obj.findings)
+        ? obj.findings
+        : Array.isArray(obj.lints)
+          ? obj.lints
+          : Array.isArray(obj.issues)
+            ? obj.issues
+            : Array.isArray(obj.relations)
+              ? obj.relations
+              : [];
+      for (const item of list) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        const rawKind = String(rec.status ?? rec.kind ?? rec.type ?? rec.code ?? "");
+        const status = normalizeLintToken(rawKind);
+        if (status === "UNKNOWN") continue;
+        const message =
+          typeof rec.message === "string" && rec.message.trim().length > 0
+            ? rec.message.trim()
+            : `${status} detected`;
+        const finding: LintFinding = {
+          status,
+          severity: severityForStatus(status),
+          code: status,
+          message,
+        };
+        if (Array.isArray(rec.parts) && rec.parts.length >= 2) {
+          finding.parts = [String(rec.parts[0]), String(rec.parts[1])];
+        } else if (typeof rec.a === "string" && typeof rec.b === "string") {
+          finding.parts = [rec.a, rec.b];
+        }
+        const mmVal = rec.distance_mm ?? rec.gap_mm ?? rec.valueMm ?? rec.clearance_mm;
+        if (typeof mmVal === "number" && Number.isFinite(mmVal)) {
+          finding.valueMm = mmVal;
+        }
+        findings.push(finding);
+      }
+    } catch {
+      // 非合法 JSON，降级走文本行解析
+    }
+  }
+
+  if (findings.length === 0) {
+    const combined = `${stdout}\n${stderr}`;
+    const lines = combined
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+
+    for (const line of lines) {
+      const tokenMatch =
+        /\b(INTERSECTING|NEAR_GAP|CONTACT|DISJOINT|NON[-_ ]?MANIFOLD|WATER[-_ ]?TIGHT|WT=ok|WT=fail)\b/i.exec(
+          line,
+        );
+      if (!tokenMatch) continue;
+
+      const rawTok = tokenMatch[1]!;
+      const status: LintStatus = /^wt=fail$/i.test(rawTok)
+        ? "NON_MANIFOLD"
+        : /^wt=ok$/i.test(rawTok)
+          ? "WATER-TIGHT"
+          : normalizeLintToken(rawTok);
+      if (status === "UNKNOWN") continue;
+      if (status === "NON_MANIFOLD") watertight = false;
+      if (status === "WATER-TIGHT") watertight = true;
+
+      const finding: LintFinding = {
+        status,
+        severity: severityForStatus(status),
+        code: status,
+        message: line,
+      };
+      const pairMatch = /([a-zA-Z0-9_.-]+)\s*(?:<->|↔|--|vs)\s*([a-zA-Z0-9_.-]+)/.exec(
+        line,
+      );
+      if (pairMatch) {
+        finding.parts = [pairMatch[1]!, pairMatch[2]!];
+      }
+      const distMatch = /([0-9]+(?:\.[0-9]+)?)\s*mm\b/i.exec(line);
+      if (distMatch) {
+        finding.valueMm = Number(distMatch[1]);
+      }
+      findings.push(finding);
+    }
+  }
+
+  if (findings.length === 0) {
+    findings.push({
+      status: watertight ? "WATER-TIGHT" : "NON_MANIFOLD",
+      severity: watertight ? "ok" : "error",
+      code: watertight ? "WATER-TIGHT" : "NON_MANIFOLD",
+      message: watertight
+        ? "Manifold verified (strict eval passed)."
+        : "Geometry is not watertight.",
+    });
+  }
+
+  // 顶栏主徽章按最严重问题优先展示
+  let topStatus: LintStatus = watertight ? "WATER-TIGHT" : "NON_MANIFOLD";
+  for (const f of findings) {
+    if (LINT_PRIORITY[f.status] > LINT_PRIORITY[topStatus]) {
+      topStatus = f.status;
+    }
+  }
+
+  return {
+    status: topStatus,
+    watertight,
+    findings,
+  };
+}
+
 export function detectLintStatus(stdout: string, stderr: string): LintStatus {
   const combined = `${stdout}\n${stderr}`;
+  if (/\bNON[-_ ]?MANIFOLD\b|\bWT=fail\b/i.test(combined)) return "NON_MANIFOLD";
   if (/\bINTERSECTING\b/i.test(combined)) return "INTERSECTING";
   if (/\bNEAR_GAP\b/i.test(combined)) return "NEAR_GAP";
+  if (/\bDISJOINT\b/i.test(combined)) return "DISJOINT";
   if (/\bCONTACT\b/i.test(combined)) return "CONTACT";
   if (/\bWATER[-_ ]?TIGHT\b|\bWT=ok\b/i.test(combined)) return "WATER-TIGHT";
   return "UNKNOWN";
@@ -298,7 +477,15 @@ export class ScultaRunner {
       }
 
       const stats = inspectGlbStats(glb);
-      const lint = detectLintStatus(execResult.stdout, execResult.stderr);
+      let lintReport = parseScultaLint(execResult.stdout, execResult.stderr, true);
+
+      // 若显式启用或 eval 输出无明确接触诊断，可尝试调用 sculta inspect --lint（不支持时安全静默降级）
+      if (this.options.runInspectLint) {
+        const inspected = await this.inspectLint(scriptSource, cwd);
+        if (inspected) {
+          lintReport = inspected;
+        }
+      }
 
       return {
         ok: true,
@@ -307,7 +494,8 @@ export class ScultaRunner {
         svg,
         triCount: stats?.triCount ?? null,
         bbox: stats?.bbox ?? null,
-        lint: lint === "UNKNOWN" ? "WATER-TIGHT" : lint,
+        lint: lintReport.status,
+        lintReport,
         stdout: execResult.stdout,
         stderr: execResult.stderr,
       };
@@ -315,6 +503,96 @@ export class ScultaRunner {
       // 每次求值完毕立即回收临时文件，防止连续编辑残留大量 .glb
       void rm(glbPath, { force: true }).catch(() => {});
       void rm(svgPath, { force: true }).catch(() => {});
+    }
+  }
+
+  async inspectLint(scriptSource: string, cwd?: string): Promise<LintReport | null> {
+    const timeoutMs = Math.min(this.options.timeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS, 5000);
+    const args: string[] = [
+      ...(this.options.scultaArgsPrefix ?? []),
+      "inspect",
+      "--lint",
+    ];
+    const res = await this.spawnIsolated(
+      this.options.scultaBin,
+      args,
+      scriptSource,
+      timeoutMs,
+      cwd,
+      false,
+    );
+    if (res.spawnError || res.timedOut || res.exitCode !== 0) {
+      return null;
+    }
+    if (!res.stdout.trim() && !res.stderr.trim()) {
+      return null;
+    }
+    return parseScultaLint(res.stdout, res.stderr, true);
+  }
+
+  // 隔离调用本机 sculta CLI 导出 3mf / stl / step / glb / svg
+  async exportArtifact(
+    scriptSource: string,
+    format: ExportFormat,
+    cwd?: string,
+  ): Promise<ExportResult> {
+    const cacheDir = await this.ensureCacheDir();
+    const runId = ++this.evalCounter;
+    const outPath = path.join(cacheDir, `export-${runId}.${format}`);
+    const timeoutMs = this.options.timeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS;
+
+    const args: string[] = [
+      ...(this.options.scultaArgsPrefix ?? []),
+      "eval",
+      "--strict",
+      format === "svg" ? "--draw" : "--out",
+      outPath,
+    ];
+
+    const startedAt = performance.now();
+    try {
+      const res = await this.spawnIsolated(
+        this.options.scultaBin,
+        args,
+        scriptSource,
+        timeoutMs,
+        cwd,
+        false,
+      );
+      const evalMs = Math.round((performance.now() - startedAt) * 10) / 10;
+
+      if (res.spawnError) {
+        return {
+          ok: false,
+          summary: `Failed to start "${this.options.scultaBin}": ${res.spawnError.message}`,
+          exitCode: null,
+          timedOut: false,
+        };
+      }
+      if (res.timedOut || res.exitCode !== 0) {
+        const parsed = parseScultaDiagnostics(
+          res.stderr || res.stdout,
+          res.exitCode,
+          res.timedOut,
+        );
+        return {
+          ok: false,
+          summary: parsed.summary,
+          exitCode: res.exitCode,
+          timedOut: res.timedOut,
+        };
+      }
+      const data = await readFile(outPath);
+      return { ok: true, data, evalMs };
+    } catch (err) {
+      return {
+        ok: false,
+        summary: err instanceof Error ? err.message : String(err),
+        exitCode: null,
+        timedOut: false,
+      };
+    } finally {
+      void rm(outPath, { force: true }).catch(() => {});
     }
   }
 
@@ -360,6 +638,7 @@ export class ScultaRunner {
     stdinText: string,
     timeoutMs: number,
     cwd?: string,
+    trackActive = true,
   ): Promise<{
     exitCode: number | null;
     stdout: string;
@@ -375,7 +654,9 @@ export class ScultaRunner {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
-      this.activeChild = child;
+      if (trackActive) {
+        this.activeChild = child;
+      }
 
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
@@ -391,7 +672,7 @@ export class ScultaRunner {
         settled = true;
         clearTimeout(timer);
         if (killEscalation) clearTimeout(killEscalation);
-        if (this.activeChild === child) {
+        if (trackActive && this.activeChild === child) {
           this.activeChild = null;
         }
         resolve({

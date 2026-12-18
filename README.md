@@ -95,7 +95,7 @@ pnpm run typecheck && pnpm test && pnpm run build
 
 - [x] **M0 — Repository Scaffold & Architecture**: MIT TypeScript/Vite/Three.js skeleton, zero-dependency CLI argument parser, and subprocess isolation spec.
 - [x] **M1 — 60fps PBR Viewport, Section Slicer & `--watch` Hot-Reload Bridge**: Local `127.0.0.1` HTTP/WS bridge, 40ms debounced watcher, isolated `sculta` subprocess runner (`shell: false`, 15s timeout), binary WebSocket `.glb` streaming, PMREM metallic studio lighting, VRAM disposal hygiene, persistent camera state, live X/Y/Z cross-section slicer, and static GitHub Pages gallery with 4 built-in metallic parts + drag-and-drop `.glb`.
-- [ ] **M2 — Interactive Section Slicer, Lint HUD & Blueprints**: Real-time X/Y/Z clipping planes, `sculta lint` diagnostic overlay, side-by-side `.svg` technical drawing panel, and one-click `.3mf`/`.step`/`.stl` export.
+- [x] **M2 — Interactive Section Slicer, Lint HUD & Blueprints**: Real-time X/Y/Z clipping planes with geometric cut-contour edge highlighting, `sculta inspect --lint` diagnostic popover, side-by-side zoomable `.svg` engineering blueprint drawer (`sculta draw` or client 3-view projection), and one-click `.3mf`/`.stl`/`.step`/`.glb`/`.svg` export.
 - [ ] **M3 — Static GitHub Pages Playground & Presets**: Hosted zero-install browser gallery with interactive sample parts, drag-and-drop `.glb` inspection, and turntable GIF/MP4 capture.
 
 ---

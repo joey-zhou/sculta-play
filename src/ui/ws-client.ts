@@ -13,12 +13,14 @@ export type BridgeConnectionState =
 export type MeshMetaMessage = Extract<ServerMessage, { type: "mesh" }>;
 export type ErrorServerMessage = Extract<ServerMessage, { type: "error" }>;
 export type HelloServerMessage = Extract<ServerMessage, { type: "hello" }>;
+export type SvgServerMessage = Extract<ServerMessage, { type: "svg" }>;
 
 export interface BridgeWsClientCallbacks {
   onStateChange: (state: BridgeConnectionState) => void;
   onHello: (msg: HelloServerMessage) => void;
   onEvaluating: (file: string, seq: number) => void;
   onMesh: (meta: MeshMetaMessage, glbBuffer: ArrayBuffer) => void;
+  onSvg?: (msg: SvgServerMessage) => void;
   onError: (msg: ErrorServerMessage) => void;
 }
 
@@ -139,6 +141,9 @@ export class BridgeWsClient {
           const oldest = this.pendingMeta.keys().next().value;
           if (oldest !== undefined) this.pendingMeta.delete(oldest);
         }
+        break;
+      case "svg":
+        this.callbacks.onSvg?.(msg);
         break;
       case "error":
         this.callbacks.onError(msg);

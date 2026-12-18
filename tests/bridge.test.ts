@@ -11,6 +11,7 @@ import {
   encodeWsFrame,
   inspectGlbStats,
   parseScultaDiagnostics,
+  parseScultaLint,
   ScultaRunner,
   startBridgeServer,
   WS_OPCODE,
@@ -184,6 +185,47 @@ describe("Sculta stderr parser, isolated runner & debounced watcher", () => {
 
     const strictFail = parseScultaDiagnostics("", 3);
     expect(strictFail.diagnostics[0]?.code).toBe("STRICT_MANIFOLD");
+  });
+
+  it("parses JSON and text sculta lint reports with severity prioritization", () => {
+    const jsonReport = parseScultaLint(
+      JSON.stringify({
+        watertight: true,
+        findings: [
+          { status: "CONTACT", parts: ["flange", "collar"], message: "Flush contact" },
+          {
+            status: "NEAR_GAP",
+            parts: ["bolt", "wall"],
+            distance_mm: 0.12,
+            message: "Clearance below 0.2mm",
+          },
+          {
+            status: "INTERSECTING",
+            parts: ["rib", "bore"],
+            message: "Rib penetrates central bore",
+          },
+        ],
+      }),
+    );
+    expect(jsonReport.status).toBe("INTERSECTING");
+    expect(jsonReport.watertight).toBe(true);
+    expect(jsonReport.findings).toHaveLength(3);
+    expect(jsonReport.findings[1]).toMatchObject({
+      status: "NEAR_GAP",
+      parts: ["bolt", "wall"],
+      valueMm: 0.12,
+    });
+
+    const textReport = parseScultaLint(
+      "WT=ok\nNEAR_GAP housing <-> sleeve 0.18mm\n",
+    );
+    expect(textReport.status).toBe("NEAR_GAP");
+    expect(textReport.findings[1]?.parts).toEqual(["housing", "sleeve"]);
+    expect(textReport.findings[1]?.valueMm).toBeCloseTo(0.18, 4);
+
+    const nonManifold = parseScultaLint("WT=fail open edge detected\n");
+    expect(nonManifold.status).toBe("NON_MANIFOLD");
+    expect(nonManifold.watertight).toBe(false);
   });
 
   it("executes isolated subprocess, enforces timeout kill, and parses outputs", async () => {
@@ -405,6 +447,19 @@ fs.writeFileSync(process.argv[outIdx + 1], Buffer.concat([h, pj]));
       expect(health.ok).toBe(true);
       expect(health.hasModel).toBe(true);
       expect(health.lastError).toContain("line 2:1");
+
+      // 验证 /api/export 格式白名单与隔离导出（3mf/stl/step/glb/svg）
+      const badFmt = await fetch(`${server.url}/api/export?format=exe`);
+      expect(badFmt.status).toBe(400);
+
+      const glbExport = await fetch(`${server.url}/api/export?format=glb`);
+      expect(glbExport.status).toBe(200);
+      expect(glbExport.headers.get("content-disposition")).toContain("flange.glb");
+
+      const stepExport = await fetch(`${server.url}/api/export?format=step`);
+      expect(stepExport.status).toBe(200);
+      expect(stepExport.headers.get("content-type")).toBe("application/step");
+      expect(stepExport.headers.get("content-disposition")).toContain("flange.step");
     } finally {
       ws.close();
       await server.close();

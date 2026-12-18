@@ -95,7 +95,7 @@ pnpm run typecheck && pnpm test && pnpm run build
 
 - [x] **M0 — 仓库骨架与架构规范**：MIT TypeScript / Vite / Three.js 工程骨架、零依赖 CLI 参数解析与子进程隔离设计文档。
 - [x] **M1 — 60fps PBR 视口、实时剖面切片与 `--watch` 热重载桥**：`127.0.0.1` 本地 HTTP/WS 服务、40ms 防抖监听、`shell: false` + 15s 超时隔离 `sculta` 子进程、二进制 WebSocket `.glb` 推送、PMREM 金属工作室光照、严格显存回收、相机视角保持、X/Y/Z 实时剖面切片与内置 4 零件静态 GitHub Pages 展厅。
-- [ ] **M2 — 交互式剖面切片、Lint 浮层与工程蓝图**：实时 X/Y/Z 剖切面、工艺诊断标牌、分屏 `.svg` 工程图与 `.3mf`/`.step`/`.stl` 一键导出。
+- [x] **M2 — 交互式剖面切片、Lint 浮层与工程蓝图**：实时 X/Y/Z 硬件剖切与几何切面交线高亮、`sculta inspect --lint` 诊断徽章与浮层、可缩放 `.svg` 矢量三视图工程蓝图侧栏及 `.3mf`/`.stl`/`.step`/`.glb`/`.svg` 一键导出。
 - [ ] **M3 — 静态 GitHub Pages 在线展厅与预设**：免安装在线示例库、本地 `.glb` 拖放查看及 360° 旋转演示导出。
 
 ---

@@ -3,9 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
   clampRatio,
   computeAxisPlaneSpec,
+  extractSectionContours,
   SectionSlicer,
   type SliceBounds,
-} from "../src/slicer/slicer.js";
+} from "../src/slicer/index.js";
 import { disposeObject3D } from "../src/viewport/disposal.js";
 import { GALLERY_PRESETS } from "../src/viewport/presets.js";
 
@@ -89,6 +90,40 @@ describe("SectionSlicer plane mathematics & material sync", () => {
     expect(slicer.hasActiveSlice()).toBe(false);
     expect(mesh.material.clippingPlanes).toHaveLength(0);
     expect(mesh.material.clipShadows).toBe(false);
+
+    disposeObject3D(group);
+    slicer.dispose();
+  });
+
+  it("extracts exact geometric cross-section contour segments and 2D span from sliced meshes", () => {
+    const box = new THREE.Mesh(
+      new THREE.BoxGeometry(40, 20, 10),
+      new THREE.MeshStandardMaterial(),
+    );
+    const group = new THREE.Group();
+    group.add(box);
+
+    // Z=0 平面垂直切开 40x20x10 立方体，应得到精确的 40x20 截面矩形边界
+    const midPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+    const hit = extractSectionContours(group, midPlane);
+    expect(hit.segmentCount).toBeGreaterThanOrEqual(4);
+    expect(hit.span2d?.[0]).toBeCloseTo(40, 3);
+    expect(hit.span2d?.[1]).toBeCloseTo(20, 3);
+
+    // 切面完全位于模型外部时交线段数为 0
+    const missPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), -50);
+    const miss = extractSectionContours(group, missPlane);
+    expect(miss.segmentCount).toBe(0);
+    expect(miss.span2d).toBeNull();
+
+    // 验证 SectionSlicer 轮廓更新与重置释放
+    const slicer = new SectionSlicer();
+    slicer.setBoundsFromBox(new THREE.Box3().setFromObject(group));
+    slicer.setAxis("z", { enabled: true, ratio: 0.5 });
+    slicer.updateContoursFromModel(group);
+    expect(slicer.getContourMetrics("z").segmentCount).toBeGreaterThanOrEqual(4);
+    slicer.reset();
+    expect(slicer.getContourMetrics("z").segmentCount).toBe(0);
 
     disposeObject3D(group);
     slicer.dispose();

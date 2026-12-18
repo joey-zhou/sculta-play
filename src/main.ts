@@ -1,10 +1,20 @@
+import type {
+  ExportFormat,
+  LintReport,
+  LintStatus,
+} from "./bridge/protocol.js";
 import type { SliceAxis, SlicerState } from "./slicer/slicer.js";
 import {
   BridgeWsClient,
+  exportObjectTo3mf,
+  exportObjectToGlb,
+  exportObjectToStl,
+  generateOrthographicBlueprintSvg,
   resolveBridgeWsUrl,
+  triggerBrowserDownload,
   type BridgeConnectionState,
   type ErrorServerMessage,
-} from "./ui/ws-client.js";
+} from "./ui/index.js";
 import {
   GALLERY_PRESETS,
   StudioViewport,
@@ -27,12 +37,20 @@ const statusPill = mustGet<HTMLDivElement>("status-pill");
 const statusText = mustGet<HTMLSpanElement>("status-text");
 const evalPill = mustGet<HTMLDivElement>("eval-pill");
 const evalMsEl = mustGet<HTMLSpanElement>("eval-ms");
-const lintPill = mustGet<HTMLDivElement>("lint-pill");
+const lintPill = mustGet<HTMLButtonElement>("lint-pill");
 const lintText = mustGet<HTMLSpanElement>("lint-text");
+const lintPopover = mustGet<HTMLElement>("lint-popover");
+const lintSourceChip = mustGet<HTMLSpanElement>("lint-source-chip");
+const lintFindingsEl = mustGet<HTMLDivElement>("lint-findings");
 const errorBanner = mustGet<HTMLDivElement>("error-banner");
 const errorSummary = mustGet<HTMLSpanElement>("error-summary");
 const errorStderr = mustGet<HTMLPreElement>("error-stderr");
+const blueprintDrawer = mustGet<HTMLElement>("blueprint-drawer");
+const bpSourceBadge = mustGet<HTMLSpanElement>("bp-source-badge");
+const bpZoomVal = mustGet<HTMLSpanElement>("bp-zoom-val");
+const bpSvgImg = mustGet<HTMLImageElement>("bp-svg-img");
 const inspector = mustGet<HTMLElement>("inspector");
+const slicerContourInfo = mustGet<HTMLDivElement>("slicer-contour-info");
 const presetList = mustGet<HTMLDivElement>("preset-list");
 const activeLabel = mustGet<HTMLSpanElement>("active-label");
 const metricTris = mustGet<HTMLSpanElement>("metric-tris");
@@ -40,6 +58,7 @@ const metricFps = mustGet<HTMLSpanElement>("metric-fps");
 const metricBbox = mustGet<HTMLSpanElement>("metric-bbox");
 const metricReloads = mustGet<HTMLSpanElement>("metric-reloads");
 const metricVram = mustGet<HTMLSpanElement>("metric-vram");
+const toastEl = mustGet<HTMLDivElement>("toast");
 
 const btnOrtho = mustGet<HTMLButtonElement>("btn-ortho");
 const btnEdges = mustGet<HTMLButtonElement>("btn-edges");
@@ -48,9 +67,18 @@ const btnGrid = mustGet<HTMLButtonElement>("btn-grid");
 const btnSpin = mustGet<HTMLButtonElement>("btn-spin");
 const btnUnit = mustGet<HTMLButtonElement>("btn-unit");
 const btnTheme = mustGet<HTMLButtonElement>("btn-theme");
-const btnExportGlb = mustGet<HTMLButtonElement>("btn-export-glb");
+const btnBlueprint = mustGet<HTMLButtonElement>("btn-blueprint");
+const btnExportMenu = mustGet<HTMLButtonElement>("btn-export-menu");
+const exportMenu = mustGet<HTMLDivElement>("export-menu");
+const exportMenuWrap = mustGet<HTMLDivElement>("export-menu-wrap");
 const btnTogglePanel = mustGet<HTMLButtonElement>("btn-toggle-panel");
+const btnSlicerContour = mustGet<HTMLButtonElement>("btn-slicer-contour");
 const btnSlicerReset = mustGet<HTMLButtonElement>("btn-slicer-reset");
+const btnLintClose = mustGet<HTMLButtonElement>("btn-lint-close");
+const btnBpZoomOut = mustGet<HTMLButtonElement>("btn-bp-zoom-out");
+const btnBpZoomIn = mustGet<HTMLButtonElement>("btn-bp-zoom-in");
+const btnBpDownload = mustGet<HTMLButtonElement>("btn-bp-download");
+const btnBpClose = mustGet<HTMLButtonElement>("btn-bp-close");
 const btnErrorDetails = mustGet<HTMLButtonElement>("btn-error-details");
 const btnErrorDismiss = mustGet<HTMLButtonElement>("btn-error-dismiss");
 const fileInput = mustGet<HTMLInputElement>("file-glb-input");
@@ -59,7 +87,25 @@ let currentTheme: ViewportTheme = "dark";
 let currentUnit: LengthUnit = "mm";
 let currentPresetId: string | null = GALLERY_PRESETS[0]?.id ?? null;
 let watchFileName: string | null = null;
+let bridgeHasScript = false;
+let bridgeSvgContent: string | null = null;
+let activeSvgContent: string | null = null;
+let activeSvgBlobUrl: string | null = null;
+let bpZoom = 100;
 let lastModelStats: ViewportModelStats | null = null;
+let currentLintReport: LintReport = {
+  status: "WATER-TIGHT",
+  watertight: true,
+  findings: [
+    {
+      status: "WATER-TIGHT",
+      severity: "ok",
+      code: "WATER-TIGHT",
+      message: "Built-in studio geometry is manifold and ready for slicing or 3D print export.",
+    },
+  ],
+};
+let toastTimer: number | null = null;
 
 const viewport = new StudioViewport({
   container: canvasHost,
@@ -103,6 +149,22 @@ const slicerDom: Record<
   },
 };
 
+function showToast(message: string): void {
+  toastEl.textContent = message;
+  toastEl.classList.remove("hidden");
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toastTimer = null;
+    toastEl.classList.add("hidden");
+  }, 2600);
+}
+
+function formatLength(value: number): string {
+  const scaled = currentUnit === "m" ? value / 1000 : value;
+  const decimals = currentUnit === "m" ? 3 : 1;
+  return `${scaled.toFixed(decimals)} ${currentUnit}`;
+}
+
 function formatCoord(value: number): string {
   const scaled = currentUnit === "m" ? value / 1000 : value;
   const decimals = currentUnit === "m" ? 3 : 1;
@@ -116,6 +178,113 @@ function formatBbox(size: [number, number, number]): string {
   return `${(size[0] * factor).toFixed(d)} × ${(size[1] * factor).toFixed(d)} × ${(size[2] * factor).toFixed(d)} ${currentUnit}`;
 }
 
+function sanitizeBaseName(label: string): string {
+  return (
+    label
+      .toLowerCase()
+      .replace(/\.(sculta|glb|gltf)$/i, "")
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "sculta-model"
+  );
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+}
+
+function updateLintUi(report: LintReport, sourceLabel: string): void {
+  currentLintReport = report;
+  lintText.textContent = report.status;
+  lintSourceChip.textContent = sourceLabel;
+
+  lintPill.classList.remove("info", "warn", "err");
+  const status: LintStatus = report.status;
+  if (status === "INTERSECTING" || status === "NON_MANIFOLD") {
+    lintPill.classList.add("err");
+  } else if (status === "NEAR_GAP" || status === "DISJOINT") {
+    lintPill.classList.add("warn");
+  } else if (status === "CONTACT") {
+    lintPill.classList.add("info");
+  }
+
+  lintFindingsEl.innerHTML = "";
+  for (const item of report.findings) {
+    const row = document.createElement("div");
+    row.className = "lint-item";
+
+    const top = document.createElement("div");
+    top.className = "lint-item-top";
+
+    const badge = document.createElement("span");
+    badge.className = `lint-code ${item.severity}`;
+    badge.textContent = item.code;
+    top.appendChild(badge);
+
+    const metaParts: string[] = [];
+    if (item.parts) metaParts.push(`${item.parts[0]} ↔ ${item.parts[1]}`);
+    if (item.valueMm !== undefined) metaParts.push(`${item.valueMm.toFixed(2)} mm`);
+    if (metaParts.length > 0) {
+      const meta = document.createElement("span");
+      meta.className = "lint-meta";
+      meta.textContent = metaParts.join(" · ");
+      top.appendChild(meta);
+    }
+
+    const msg = document.createElement("div");
+    msg.className = "lint-msg";
+    msg.textContent = item.message;
+
+    row.append(top, msg);
+    lintFindingsEl.appendChild(row);
+  }
+}
+
+function setBlueprintSvgContent(svg: string, source: "sculta draw" | "ORTHO 3-VIEW"): void {
+  activeSvgContent = svg;
+  bpSourceBadge.textContent = source;
+  if (activeSvgBlobUrl) {
+    URL.revokeObjectURL(activeSvgBlobUrl);
+  }
+  // 使用 Blob URL + <img> 渲染 SVG，浏览器原生阻断内嵌脚本执行且矢量缩放清晰
+  const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+  activeSvgBlobUrl = URL.createObjectURL(blob);
+  bpSvgImg.src = activeSvgBlobUrl;
+}
+
+function refreshBlueprintIfOpen(): void {
+  if (blueprintDrawer.classList.contains("hidden")) return;
+  if (bridgeSvgContent && currentPresetId === null) {
+    setBlueprintSvgContent(bridgeSvgContent, "sculta draw");
+    return;
+  }
+  const model = viewport.getCurrentModel();
+  if (!model) return;
+  const svg = generateOrthographicBlueprintSvg(model, {
+    label: lastModelStats?.label ?? "Model",
+    unit: currentUnit,
+    ...(lastModelStats ? { triCount: lastModelStats.triCount } : {}),
+  });
+  setBlueprintSvgContent(svg, "ORTHO 3-VIEW");
+}
+
+function applyBlueprintZoom(nextZoom: number): void {
+  bpZoom = Math.min(250, Math.max(60, nextZoom));
+  bpZoomVal.textContent = `${bpZoom}%`;
+  bpSvgImg.style.width = `${bpZoom}%`;
+}
+
+function toggleBlueprintDrawer(force?: boolean): void {
+  const shouldOpen = force ?? blueprintDrawer.classList.contains("hidden");
+  blueprintDrawer.classList.toggle("hidden", !shouldOpen);
+  btnBlueprint.classList.toggle("active", shouldOpen);
+  if (shouldOpen) {
+    lintPopover.classList.add("hidden");
+    refreshBlueprintIfOpen();
+  }
+}
+
 function updateStatsUi(stats: ViewportModelStats): void {
   lastModelStats = stats;
   activeLabel.textContent = stats.label;
@@ -124,9 +293,11 @@ function updateStatsUi(stats: ViewportModelStats): void {
   metricReloads.textContent = String(stats.reloadCount);
   metricVram.textContent = String(stats.gpuGeometries);
   syncSlicerControls(viewport.getSlicer().getState());
+  refreshBlueprintIfOpen();
 }
 
 function syncSlicerControls(state: SlicerState): void {
+  const activeLines: string[] = [];
   for (const axis of ["x", "y", "z"] as const) {
     const dom = slicerDom[axis];
     const axisState = state[axis];
@@ -135,6 +306,24 @@ function syncSlicerControls(state: SlicerState): void {
     dom.flip.classList.toggle("active", axisState.flipped);
     const pos = viewport.getSlicer().getAxisPosition(axis);
     dom.val.textContent = formatCoord(pos);
+
+    if (axisState.enabled && viewport.getSlicer().getShowContours()) {
+      const m = viewport.getSlicer().getContourMetrics(axis);
+      if (m.span2d) {
+        activeLines.push(
+          `${axis.toUpperCase()} cut: ${formatLength(m.span2d[0])} × ${formatLength(m.span2d[1])} (${m.segmentCount} edges)`,
+        );
+      } else {
+        activeLines.push(`${axis.toUpperCase()} cut: outside mesh`);
+      }
+    }
+  }
+
+  if (activeLines.length > 0) {
+    slicerContourInfo.textContent = activeLines.join("\n");
+    slicerContourInfo.classList.remove("hidden");
+  } else {
+    slicerContourInfo.classList.add("hidden");
   }
 }
 
@@ -146,7 +335,8 @@ function setStatusBadge(state: BridgeConnectionState, label?: string): void {
   );
   if (state === "connected") {
     statusPill.classList.add("pill-connected");
-    statusText.textContent = label ?? (watchFileName ? `WATCH · ${watchFileName}` : "BRIDGE LIVE");
+    statusText.textContent =
+      label ?? (watchFileName ? `WATCH · ${watchFileName}` : "LOCAL GALLERY");
   } else if (state === "reconnecting" || state === "connecting") {
     statusPill.classList.add("pill-reconnecting");
     statusText.textContent = state === "connecting" ? "CONNECTING..." : "RECONNECTING...";
@@ -190,12 +380,28 @@ function loadPreset(presetId: string, preserveCamera = false): void {
   const preset = GALLERY_PRESETS.find((p) => p.id === presetId);
   if (!preset) return;
   currentPresetId = preset.id;
+  bridgeSvgContent = null;
   hideErrorBanner();
   const root = preset.build();
   const stats = viewport.mountObject(root, {
     preserveCamera,
     label: preset.name,
   });
+  updateLintUi(
+    {
+      status: "WATER-TIGHT",
+      watertight: true,
+      findings: [
+        {
+          status: "WATER-TIGHT",
+          severity: "ok",
+          code: "WATER-TIGHT",
+          message: `${preset.name} manifold geometry ready for slicing & 3D print export.`,
+        },
+      ],
+    },
+    "STUDIO PRESET",
+  );
   updateStatsUi(stats);
   renderPresets();
 }
@@ -204,11 +410,27 @@ async function loadLocalGlbFile(file: File): Promise<void> {
   try {
     const buffer = await file.arrayBuffer();
     currentPresetId = null;
+    bridgeSvgContent = null;
     hideErrorBanner();
     const stats = await viewport.loadGlbBuffer(buffer, {
       preserveCamera: false,
       label: file.name,
     });
+    updateLintUi(
+      {
+        status: "WATER-TIGHT",
+        watertight: true,
+        findings: [
+          {
+            status: "WATER-TIGHT",
+            severity: "info",
+            code: "LOCAL_GLB",
+            message: `Loaded ${file.name} (${stats.triCount.toLocaleString()} tris). Run --watch with sculta for full B-Rep lint.`,
+          },
+        ],
+      },
+      "LOCAL GLB",
+    );
     updateStatsUi(stats);
     renderPresets();
   } catch (err) {
@@ -228,6 +450,74 @@ async function loadLocalGlbFile(file: File): Promise<void> {
   }
 }
 
+async function handleExport(format: ExportFormat): Promise<void> {
+  const baseName = sanitizeBaseName(lastModelStats?.label ?? "sculta-model");
+  const fileName = `${baseName}.${format}`;
+
+  // --watch 模式下优先向本机 sculta 桥请求原生高精度导出（含解析 B-Rep .step / sculta draw .svg）
+  if (bridgeHasScript && currentPresetId === null) {
+    try {
+      const res = await fetch(`/api/export?format=${encodeURIComponent(format)}`);
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({ error: res.statusText }))) as {
+          error?: string;
+        };
+        showToast(`Export .${format} failed: ${body.error ?? res.statusText}`);
+        return;
+      }
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      triggerBrowserDownload(
+        bytes,
+        fileName,
+        res.headers.get("content-type") ?? "application/octet-stream",
+      );
+      showToast(`Exported ${fileName} (${formatBytes(bytes.byteLength)})`);
+      return;
+    } catch {
+      // 回落到客户端导出
+    }
+  }
+
+  const model = viewport.getCurrentModel();
+  if (!model) {
+    showToast("No model loaded to export.");
+    return;
+  }
+
+  if (format === "step") {
+    showToast("Analytic B-Rep .step export requires local --watch mode with sculta CLI.");
+    return;
+  }
+
+  try {
+    if (format === "3mf") {
+      const bytes = exportObjectTo3mf(model, lastModelStats?.label ?? baseName);
+      triggerBrowserDownload(bytes, fileName, "model/3mf");
+      showToast(`Exported ${fileName} (${formatBytes(bytes.byteLength)})`);
+    } else if (format === "stl") {
+      const bytes = exportObjectToStl(model);
+      triggerBrowserDownload(bytes, fileName, "model/stl");
+      showToast(`Exported ${fileName} (${formatBytes(bytes.byteLength)})`);
+    } else if (format === "glb") {
+      const bytes = await exportObjectToGlb(model);
+      triggerBrowserDownload(bytes, fileName, "model/gltf-binary");
+      showToast(`Exported ${fileName} (${formatBytes(bytes.byteLength)})`);
+    } else if (format === "svg") {
+      const svg =
+        activeSvgContent ??
+        generateOrthographicBlueprintSvg(model, {
+          label: lastModelStats?.label ?? baseName,
+          unit: currentUnit,
+          ...(lastModelStats ? { triCount: lastModelStats.triCount } : {}),
+        });
+      triggerBrowserDownload(svg, fileName, "image/svg+xml;charset=utf-8");
+      showToast(`Exported ${fileName} (${formatBytes(svg.length)})`);
+    }
+  } catch (err) {
+    showToast(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 // 绑定剖面切片器控件
 for (const axis of ["x", "y", "z"] as const) {
   const dom = slicerDom[axis];
@@ -244,7 +534,64 @@ for (const axis of ["x", "y", "z"] as const) {
   });
 }
 
+let contoursActive = true;
+btnSlicerContour.addEventListener("click", () => {
+  contoursActive = viewport.setShowContours(!contoursActive);
+  btnSlicerContour.classList.toggle("active", contoursActive);
+});
+
 btnSlicerReset.addEventListener("click", () => viewport.resetSlicer());
+
+// 绑定 Lint 浮层与蓝图抽屉
+lintPill.addEventListener("click", () => {
+  const open = lintPopover.classList.toggle("hidden") === false;
+  if (open) {
+    exportMenu.classList.add("hidden");
+  }
+});
+btnLintClose.addEventListener("click", () => lintPopover.classList.add("hidden"));
+
+btnBlueprint.addEventListener("click", () => toggleBlueprintDrawer());
+btnBpClose.addEventListener("click", () => toggleBlueprintDrawer(false));
+btnBpZoomOut.addEventListener("click", () => applyBlueprintZoom(bpZoom - 20));
+btnBpZoomIn.addEventListener("click", () => applyBlueprintZoom(bpZoom + 20));
+btnBpDownload.addEventListener("click", () => void handleExport("svg"));
+
+// 绑定多格式导出下拉菜单
+function closeExportMenu(): void {
+  exportMenu.classList.add("hidden");
+  btnExportMenu.setAttribute("aria-expanded", "false");
+}
+
+btnExportMenu.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const willOpen = exportMenu.classList.contains("hidden");
+  exportMenu.classList.toggle("hidden", !willOpen);
+  btnExportMenu.setAttribute("aria-expanded", String(willOpen));
+  if (willOpen) lintPopover.classList.add("hidden");
+});
+
+for (const item of exportMenu.querySelectorAll<HTMLButtonElement>("[data-export]")) {
+  item.addEventListener("click", () => {
+    const fmt = item.dataset.export as ExportFormat | undefined;
+    closeExportMenu();
+    if (fmt) void handleExport(fmt);
+  });
+}
+
+document.addEventListener("click", (e) => {
+  const target = e.target as Node | null;
+  if (target && !exportMenuWrap.contains(target)) {
+    closeExportMenu();
+  }
+  if (
+    target &&
+    !lintPopover.contains(target) &&
+    !lintPill.contains(target)
+  ) {
+    lintPopover.classList.add("hidden");
+  }
+});
 
 // 绑定相机视角按钮
 for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-view]")) {
@@ -307,25 +654,6 @@ btnErrorDetails.addEventListener("click", () => {
 
 btnErrorDismiss.addEventListener("click", () => hideErrorBanner());
 
-btnExportGlb.addEventListener("click", async () => {
-  try {
-    const glb = await viewport.exportCurrentGlb();
-    const blob = new Blob([glb], { type: "model/gltf-binary" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    const safeName = (lastModelStats?.label || "sculta-model")
-      .toLowerCase()
-      .replace(/[^a-z0-9._-]+/g, "-")
-      .replace(/\.glb$/i, "");
-    a.href = url;
-    a.download = `${safeName}.glb`;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  } catch {
-    // ignore empty scene export
-  }
-});
-
 fileInput.addEventListener("change", () => {
   const file = fileInput.files?.[0];
   if (file) {
@@ -356,7 +684,7 @@ stageEl.addEventListener("drop", (e) => {
   if (file) void loadLocalGlbFile(file);
 });
 
-// 快捷键支持（1-6 标准视角、F/0 适配、O 正交、W 线框、E 硬边、G 网格、T 主题、R 重置剖切）
+// 快捷键支持（1-6 标准视角、F/0 适配、O 正交、W 线框、E 硬边、G 网格、T 主题、B 蓝图、L Lint、R 重置剖切）
 window.addEventListener("keydown", (e) => {
   const target = e.target as HTMLElement | null;
   if (
@@ -384,8 +712,15 @@ window.addEventListener("keydown", (e) => {
     btnGrid.click();
   } else if (key === "t") {
     btnTheme.click();
+  } else if (key === "b") {
+    toggleBlueprintDrawer();
+  } else if (key === "l") {
+    lintPill.click();
   } else if (key === "r") {
     viewport.resetSlicer();
+  } else if (key === "escape") {
+    closeExportMenu();
+    lintPopover.classList.add("hidden");
   }
 });
 
@@ -401,6 +736,7 @@ if (wsUrl) {
     },
     onHello: (msg) => {
       watchFileName = msg.file;
+      bridgeHasScript = Boolean(msg.file);
       setStatusBadge(
         "connected",
         msg.watchActive && msg.file
@@ -416,14 +752,11 @@ if (wsUrl) {
     onMesh: (meta, glbBuffer) => {
       hideErrorBanner();
       currentPresetId = null;
+      bridgeHasScript = true;
       renderPresets();
       evalPill.classList.remove("hidden");
       evalMsEl.textContent = `${meta.evalMs.toFixed(1)} ms`;
-      lintPill.classList.remove("hidden", "warn");
-      lintText.textContent = meta.lint;
-      if (meta.lint !== "WATER-TIGHT") {
-        lintPill.classList.add("warn");
-      }
+      updateLintUi(meta.lintReport, `sculta · ${meta.file}`);
       setStatusBadge("connected", `WATCH · ${meta.file}`);
 
       void viewport
@@ -447,6 +780,12 @@ if (wsUrl) {
           });
         });
     },
+    onSvg: (msg) => {
+      bridgeSvgContent = msg.svg;
+      if (!blueprintDrawer.classList.contains("hidden") && currentPresetId === null) {
+        setBlueprintSvgContent(msg.svg, "sculta draw");
+      }
+    },
     onError: (msg) => {
       setStatusBadge("connected", `ERR · ${msg.file}`);
       showErrorBanner(msg);
@@ -463,7 +802,9 @@ declare global {
     __scultaPlay?: {
       viewport: StudioViewport;
       loadPreset: (id: string) => void;
+      toggleBlueprint: (open?: boolean) => void;
       getStats: () => ViewportModelStats | null;
+      getLint: () => LintReport;
     };
   }
 }
@@ -471,5 +812,7 @@ declare global {
 window.__scultaPlay = {
   viewport,
   loadPreset: (id: string) => loadPreset(id, false),
+  toggleBlueprint: (open?: boolean) => toggleBlueprintDrawer(open),
   getStats: () => lastModelStats,
+  getLint: () => currentLintReport,
 };
