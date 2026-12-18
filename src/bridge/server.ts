@@ -1,0 +1,390 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { readFile, stat } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  encodeGlbFrame,
+  type ServerMessage,
+} from "./protocol.js";
+import { ScultaRunner, type EvalFailure, type EvalSuccess } from "./runner.js";
+import { DebouncedFileWatcher } from "./watcher.js";
+import { WsBridgeServer, type WsClient } from "./ws.js";
+
+const LOOPBACK_HOST = "127.0.0.1";
+
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".glb": "model/gltf-binary",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
+
+export interface BridgeServerOptions {
+  version: string;
+  port: number;
+  targetFile: string | null;
+  watch: boolean;
+  scultaBin: string;
+  scultaArgsPrefix?: readonly string[];
+  debounceMs?: number;
+  timeoutMs?: number;
+  webRootDir?: string;
+  onLog?: (line: string) => void;
+}
+
+export interface BridgeServerHandle {
+  readonly url: string;
+  readonly wsUrl: string;
+  readonly port: number;
+  triggerEval(): void;
+  close(): Promise<void>;
+}
+
+interface LastGoodState {
+  seq: number;
+  file: string;
+  evalMs: number;
+  glb: Buffer;
+  svg: string | null;
+  triCount: number | null;
+  bbox: EvalSuccess["bbox"];
+  lint: EvalSuccess["lint"];
+  timestamp: number;
+}
+
+function defaultWebRootDir(): string {
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  // 编译后位于 dist/bridge/server.js，静态前端产物位于 dist/web
+  return path.resolve(currentDir, "..", "web");
+}
+
+export async function startBridgeServer(
+  options: BridgeServerOptions,
+): Promise<BridgeServerHandle> {
+  const webRoot = path.resolve(options.webRootDir ?? defaultWebRootDir());
+  const targetAbs = options.targetFile ? path.resolve(options.targetFile) : null;
+  const targetLabel = targetAbs ? path.basename(targetAbs) : null;
+  const runner = new ScultaRunner({
+    scultaBin: options.scultaBin,
+    ...(options.scultaArgsPrefix ? { scultaArgsPrefix: options.scultaArgsPrefix } : {}),
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+  });
+
+  let seq = 0;
+  let lastGood: LastGoodState | null = null;
+  let lastError: (EvalFailure & { seq: number; file: string; timestamp: number }) | null = null;
+
+  const httpServer: Server = createServer((req, res) => {
+    void handleHttpRequest(req, res);
+  });
+
+  const wsServer = new WsBridgeServer(httpServer, "/ws", {
+    onConnect: (client) => syncInitialState(client),
+    onMessage: (client, message) => {
+      if (message.type === "request-reload") {
+        watcher?.triggerNow();
+      } else if (message.type === "request-svg" && lastGood?.svg) {
+        client.sendJson({
+          type: "svg",
+          seq: lastGood.seq,
+          file: lastGood.file,
+          svg: lastGood.svg,
+        });
+      }
+    },
+  });
+
+  const evaluateSource = async (source: string): Promise<void> => {
+    if (!targetAbs || !targetLabel) return;
+    const currentSeq = ++seq;
+    const startedTs = Date.now();
+
+    wsServer.broadcastJson({
+      type: "evaluating",
+      seq: currentSeq,
+      file: targetLabel,
+      timestamp: startedTs,
+    });
+
+    const result = await runner.evaluate(source, path.dirname(targetAbs));
+    if (result.ok) {
+      lastError = null;
+      lastGood = {
+        seq: currentSeq,
+        file: targetLabel,
+        evalMs: result.evalMs,
+        glb: result.glb,
+        svg: result.svg,
+        triCount: result.triCount,
+        bbox: result.bbox,
+        lint: result.lint,
+        timestamp: Date.now(),
+      };
+      const meshMeta: ServerMessage = {
+        type: "mesh",
+        seq: lastGood.seq,
+        file: lastGood.file,
+        evalMs: lastGood.evalMs,
+        glbBytes: lastGood.glb.byteLength,
+        triCount: lastGood.triCount,
+        bbox: lastGood.bbox,
+        hasSvg: lastGood.svg !== null,
+        lint: lastGood.lint,
+        timestamp: lastGood.timestamp,
+      };
+      wsServer.broadcastJson(meshMeta);
+      wsServer.broadcastBinary(encodeGlbFrame(lastGood.seq, lastGood.glb));
+      options.onLog?.(
+        `[eval #${lastGood.seq}] ${targetLabel} ok in ${lastGood.evalMs}ms (${lastGood.glb.byteLength} bytes, ${lastGood.triCount ?? "?"} tris)`,
+      );
+      return;
+    }
+
+    // 求值失败时保留 lastGood，仅推送非破坏性错误消息
+    lastError = {
+      ...result,
+      seq: currentSeq,
+      file: targetLabel,
+      timestamp: Date.now(),
+    };
+    wsServer.broadcastJson({
+      type: "error",
+      seq: lastError.seq,
+      file: lastError.file,
+      evalMs: lastError.evalMs,
+      exitCode: lastError.exitCode,
+      timedOut: lastError.timedOut,
+      summary: lastError.summary,
+      diagnostics: lastError.diagnostics,
+      rawStderr: lastError.rawStderr,
+      timestamp: lastError.timestamp,
+    });
+    options.onLog?.(`[eval #${currentSeq}] ${targetLabel} failed: ${result.summary}`);
+  };
+
+  let watcher: DebouncedFileWatcher | null = null;
+  if (targetAbs) {
+    watcher = new DebouncedFileWatcher({
+      filePath: targetAbs,
+      ...(options.debounceMs !== undefined ? { debounceMs: options.debounceMs } : {}),
+      onChange: evaluateSource,
+      onReadError: (err) => {
+        const currentSeq = ++seq;
+        lastError = {
+          ok: false,
+          seq: currentSeq,
+          file: targetLabel ?? options.targetFile ?? "unknown",
+          evalMs: 0,
+          exitCode: null,
+          timedOut: false,
+          summary: `Cannot read target file: ${err.message}`,
+          diagnostics: [
+            {
+              severity: "error",
+              message: err.message,
+              line: null,
+              column: null,
+              code: "FS_READ_ERROR",
+            },
+          ],
+          rawStderr: err.message,
+          timestamp: Date.now(),
+        };
+        wsServer.broadcastJson({
+          type: "error",
+          seq: lastError.seq,
+          file: lastError.file,
+          evalMs: 0,
+          exitCode: null,
+          timedOut: false,
+          summary: lastError.summary,
+          diagnostics: lastError.diagnostics,
+          rawStderr: lastError.rawStderr,
+          timestamp: lastError.timestamp,
+        });
+      },
+    });
+  }
+
+  function syncInitialState(client: WsClient): void {
+    client.sendJson({
+      type: "hello",
+      version: options.version,
+      mode: options.watch ? "watch" : "preview",
+      file: targetLabel,
+      watchActive: Boolean(options.watch && targetAbs),
+    });
+    if (lastGood) {
+      client.sendJson({
+        type: "mesh",
+        seq: lastGood.seq,
+        file: lastGood.file,
+        evalMs: lastGood.evalMs,
+        glbBytes: lastGood.glb.byteLength,
+        triCount: lastGood.triCount,
+        bbox: lastGood.bbox,
+        hasSvg: lastGood.svg !== null,
+        lint: lastGood.lint,
+        timestamp: lastGood.timestamp,
+      });
+      client.sendBinary(encodeGlbFrame(lastGood.seq, lastGood.glb));
+    }
+    if (lastError) {
+      client.sendJson({
+        type: "error",
+        seq: lastError.seq,
+        file: lastError.file,
+        evalMs: lastError.evalMs,
+        exitCode: lastError.exitCode,
+        timedOut: lastError.timedOut,
+        summary: lastError.summary,
+        diagnostics: lastError.diagnostics,
+        rawStderr: lastError.rawStderr,
+        timestamp: lastError.timestamp,
+      });
+    }
+  }
+
+  async function handleHttpRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Method Not Allowed");
+      return;
+    }
+
+    const rawUrl = req.url ?? "/";
+    const pathname = decodeURIComponent(rawUrl.split("?")[0] ?? "/");
+
+    if (pathname === "/api/health") {
+      const payload = JSON.stringify({
+        ok: true,
+        version: options.version,
+        mode: options.watch ? "watch" : "preview",
+        file: targetLabel,
+        clients: wsServer.clientCount,
+        seq,
+        hasModel: lastGood !== null,
+        lastError: lastError?.summary ?? null,
+      });
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(req.method === "HEAD" ? undefined : payload);
+      return;
+    }
+
+    if (pathname === "/api/model.glb") {
+      if (!lastGood) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("No evaluated model available yet.");
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "model/gltf-binary",
+        "Content-Length": String(lastGood.glb.byteLength),
+        "Cache-Control": "no-store",
+      });
+      res.end(req.method === "HEAD" ? undefined : lastGood.glb);
+      return;
+    }
+
+    if (pathname === "/api/blueprint.svg") {
+      if (!lastGood?.svg) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("No SVG blueprint available.");
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "image/svg+xml; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(req.method === "HEAD" ? undefined : lastGood.svg);
+      return;
+    }
+
+    // 静态前端托管：严格限制路径在 webRoot 目录内部防止越权穿越
+    const relPath = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+    const candidate = path.resolve(webRoot, relPath);
+    if (
+      candidate !== webRoot &&
+      !candidate.startsWith(webRoot + path.sep)
+    ) {
+      res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Forbidden");
+      return;
+    }
+
+    let filePath = candidate;
+    try {
+      const info = await stat(filePath);
+      if (info.isDirectory()) {
+        filePath = path.join(filePath, "index.html");
+      }
+      const data = await readFile(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, {
+        "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream",
+        "Cache-Control": ext === ".html" ? "no-store" : "public, max-age=300",
+      });
+      res.end(req.method === "HEAD" ? undefined : data);
+    } catch {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end(
+        "Static viewport bundle not found. Run `pnpm run build` first or use `pnpm run dev`.",
+      );
+    }
+  }
+
+  // 安全红线：强制仅绑定 127.0.0.1 回环地址
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error) => {
+      httpServer.off("listening", onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      httpServer.off("error", onError);
+      resolve();
+    };
+    httpServer.once("error", onError);
+    httpServer.once("listening", onListening);
+    httpServer.listen(options.port, LOOPBACK_HOST);
+  });
+
+  const addr = httpServer.address() as AddressInfo;
+  const boundPort = addr.port;
+
+  if (watcher) {
+    if (options.watch) {
+      watcher.start(true);
+    } else {
+      // 非 --watch 模式仅执行一次求值预览
+      watcher.triggerNow();
+    }
+  }
+
+  return {
+    url: `http://${LOOPBACK_HOST}:${boundPort}`,
+    wsUrl: `ws://${LOOPBACK_HOST}:${boundPort}/ws`,
+    port: boundPort,
+    triggerEval: () => watcher?.triggerNow(),
+    close: async () => {
+      watcher?.close();
+      wsServer.close();
+      await runner.dispose();
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+      });
+    },
+  };
+}

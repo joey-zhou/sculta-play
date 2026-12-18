@@ -68,20 +68,19 @@ See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) for the local WebSocket proto
 
 ## Quick Start
 
-> **Note**: This repository is currently at the initial scaffold stage (`v0.1.0`). All dependencies resolve directly from public npmjs—100% self-contained after `git clone`. Core Three.js viewport and `--watch` bridge modules are under active implementation per the [Roadmap](#roadmap).
-
 ```bash
-# 1. Make sure you have Sculta installed locally
+# 1. Make sure you have Sculta installed locally (optional for Gallery / .glb drop mode)
 sculta --version
 
-# 2. Launch the live hot-reload viewport (available once Milestone 1 lands)
-npx sculta-play --watch flange.sculta
+# 2. Launch the live hot-reload viewport against a Sculta script
+npx sculta-play --watch examples/flange.sculta
 
-# 3. Local development
+# 3. Local development & verification
 git clone https://github.com/joey-zhou/sculta-play.git
 cd sculta-play
 pnpm install
-pnpm run dev
+pnpm run dev        # Open standalone PBR gallery & drag-and-drop .glb studio
+pnpm run typecheck && pnpm test && pnpm run build
 ```
 
 ### Requirements
@@ -95,7 +94,7 @@ pnpm run dev
 ## Roadmap
 
 - [x] **M0 — Repository Scaffold & Architecture**: MIT TypeScript/Vite/Three.js skeleton, zero-dependency CLI argument parser, and subprocess isolation spec.
-- [ ] **M1 — 60fps PBR Viewport & `--watch` Hot-Reload Bridge**: Local file watcher, isolated `sculta` subprocess runner, binary WebSocket `.glb` push, studio lighting, and persistent camera state.
+- [x] **M1 — 60fps PBR Viewport, Section Slicer & `--watch` Hot-Reload Bridge**: Local `127.0.0.1` HTTP/WS bridge, 40ms debounced watcher, isolated `sculta` subprocess runner (`shell: false`, 15s timeout), binary WebSocket `.glb` streaming, PMREM metallic studio lighting, VRAM disposal hygiene, persistent camera state, live X/Y/Z cross-section slicer, and static GitHub Pages gallery with 4 built-in metallic parts + drag-and-drop `.glb`.
 - [ ] **M2 — Interactive Section Slicer, Lint HUD & Blueprints**: Real-time X/Y/Z clipping planes, `sculta lint` diagnostic overlay, side-by-side `.svg` technical drawing panel, and one-click `.3mf`/`.step`/`.stl` export.
 - [ ] **M3 — Static GitHub Pages Playground & Presets**: Hosted zero-install browser gallery with interactive sample parts, drag-and-drop `.glb` inspection, and turntable GIF/MP4 capture.
 

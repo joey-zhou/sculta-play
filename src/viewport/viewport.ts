@@ -1,0 +1,726 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { SectionSlicer, type AxisSliceState, type SliceAxis, type SlicerState } from "../slicer/slicer.js";
+import { disposeObject3D, type DisposalStats } from "./disposal.js";
+
+export type CameraPresetKey = "1" | "2" | "3" | "4" | "5" | "6" | "fit";
+export type ViewportTheme = "dark" | "light";
+export type LengthUnit = "mm" | "m";
+
+export interface ViewportModelStats {
+  label: string;
+  triCount: number;
+  meshCount: number;
+  bboxSize: [number, number, number];
+  bboxMin: [number, number, number];
+  bboxMax: [number, number, number];
+  reloadCount: number;
+  lastDisposed: DisposalStats;
+  gpuGeometries: number;
+  gpuTextures: number;
+}
+
+export interface ViewportTelemetry {
+  fps: number;
+  gpuGeometries: number;
+  gpuTextures: number;
+}
+
+export interface StudioViewportOptions {
+  container: HTMLElement;
+  theme?: ViewportTheme;
+  unit?: LengthUnit;
+  onTelemetry?: (telemetry: ViewportTelemetry) => void;
+  onSlicerChange?: (state: SlicerState) => void;
+}
+
+const THEME_PALETTE: Record<
+  ViewportTheme,
+  {
+    bg: number;
+    gridMajor: number;
+    gridMinor: number;
+    edgeColor: number;
+    shadowOpacity: number;
+  }
+> = {
+  dark: {
+    bg: 0x0d1117,
+    gridMajor: 0x334155,
+    gridMinor: 0x1e293b,
+    edgeColor: 0x94a3b8,
+    shadowOpacity: 0.34,
+  },
+  light: {
+    bg: 0xedf1f5,
+    gridMajor: 0x94a3b8,
+    gridMinor: 0xcbd5e1,
+    edgeColor: 0x1e293b,
+    shadowOpacity: 0.16,
+  },
+};
+
+export class StudioViewport {
+  private readonly container: HTMLElement;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly perspCamera: THREE.PerspectiveCamera;
+  private readonly orthoCamera: THREE.OrthographicCamera;
+  private activeCamera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
+  private controls: OrbitControls;
+  private readonly envRT: THREE.WebGLRenderTarget;
+  private readonly loader = new GLTFLoader();
+  private readonly slicer: SectionSlicer;
+
+  private readonly modelAnchor = new THREE.Group();
+  private readonly shadowFloor: THREE.Mesh;
+  private readonly shadowMat: THREE.ShadowMaterial;
+  private gridGroup: THREE.Group | null = null;
+  private currentModel: THREE.Object3D | null = null;
+  private edgeOverlay: THREE.Group | null = null;
+  private interiorOverlay: THREE.Group | null = null;
+  private currentBox = new THREE.Box3(
+    new THREE.Vector3(-48, 0, -32),
+    new THREE.Vector3(48, 30, 32),
+  );
+  private currentLabel = "";
+
+  private theme: ViewportTheme;
+  private unit: LengthUnit;
+  private wireframe = false;
+  private showEdges = true;
+  private showGrid = true;
+  private orthographic = false;
+  private turntable = false;
+  private hasInitialFrame = false;
+  private reloadCount = 0;
+
+  private rafId: number | null = null;
+  private disposed = false;
+  private frameCounter = 0;
+  private lastFpsTime = performance.now();
+  private lastFrameTime = performance.now();
+  private readonly resizeObserver: ResizeObserver;
+  private readonly onTelemetry: ((telemetry: ViewportTelemetry) => void) | undefined;
+
+  constructor(options: StudioViewportOptions) {
+    this.container = options.container;
+    this.theme = options.theme ?? "dark";
+    this.unit = options.unit ?? "mm";
+    this.onTelemetry = options.onTelemetry;
+
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: false,
+      powerPreference: "high-performance",
+      preserveDrawingBuffer: false,
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(width, height, false);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.localClippingEnabled = true;
+
+    this.renderer.domElement.style.display = "block";
+    this.renderer.domElement.style.width = "100%";
+    this.renderer.domElement.style.height = "100%";
+    this.container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(THEME_PALETTE[this.theme].bg);
+
+    // 程序化工作室 HDRI 反射贴图：零外部资源文件即可精确呈现拉丝钢与阳极铝金属光泽
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRT = pmrem.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRT.texture;
+    roomEnv.dispose();
+    pmrem.dispose();
+
+    // 三点工业摄影棚布光：主光投影 + 冷色轮廓补光 + 底部漫反射
+    const hemi = new THREE.HemisphereLight(0xf1f5f9, 0x1e293b, 0.45);
+    this.scene.add(hemi);
+
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.55);
+    keyLight.position.set(120, 180, 130);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.camera.near = 10;
+    keyLight.shadow.camera.far = 600;
+    keyLight.shadow.camera.left = -140;
+    keyLight.shadow.camera.right = 140;
+    keyLight.shadow.camera.top = 140;
+    keyLight.shadow.camera.bottom = -140;
+    keyLight.shadow.bias = -0.0004;
+    this.scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.75);
+    rimLight.position.set(-140, 80, -110);
+    this.scene.add(rimLight);
+
+    const aspect = width / height;
+    this.perspCamera = new THREE.PerspectiveCamera(36, aspect, 0.1, 20_000);
+    this.perspCamera.position.set(115, 88, 125);
+
+    const frustum = 90;
+    this.orthoCamera = new THREE.OrthographicCamera(
+      (-frustum * aspect) / 2,
+      (frustum * aspect) / 2,
+      frustum / 2,
+      -frustum / 2,
+      -10_000,
+      20_000,
+    );
+    this.orthoCamera.position.copy(this.perspCamera.position);
+    this.activeCamera = this.perspCamera;
+
+    this.controls = this.createControls(this.activeCamera);
+
+    this.shadowMat = new THREE.ShadowMaterial({
+      opacity: THEME_PALETTE[this.theme].shadowOpacity,
+    });
+    const floorGeo = new THREE.PlaneGeometry(2000, 2000);
+    floorGeo.rotateX(-Math.PI / 2);
+    this.shadowFloor = new THREE.Mesh(floorGeo, this.shadowMat);
+    this.shadowFloor.receiveShadow = true;
+    this.shadowFloor.position.y = -0.05;
+    this.scene.add(this.shadowFloor);
+
+    this.modelAnchor.name = "ModelAnchor";
+    this.scene.add(this.modelAnchor);
+
+    this.slicer = new SectionSlicer(() => {
+      this.syncSlicingOnCurrentModel();
+      options.onSlicerChange?.(this.slicer.getState());
+    });
+    this.scene.add(this.slicer.helperGroup);
+
+    this.rebuildGrid();
+
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(this.container);
+    this.startLoop();
+  }
+
+  getSlicer(): SectionSlicer {
+    return this.slicer;
+  }
+
+  setSliceAxis(axis: SliceAxis, patch: Partial<AxisSliceState>): void {
+    this.slicer.setAxis(axis, patch);
+  }
+
+  resetSlicer(): void {
+    this.slicer.reset();
+  }
+
+  async loadGlbBuffer(
+    buffer: ArrayBuffer,
+    options?: { preserveCamera?: boolean; label?: string },
+  ): Promise<ViewportModelStats> {
+    const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+      this.loader.parse(
+        buffer,
+        "",
+        (parsed) => resolve({ scene: parsed.scene }),
+        (err) => reject(err instanceof Error ? err : new Error(String(err))),
+      );
+    });
+    return this.mountObject(gltf.scene, {
+      preserveCamera: options?.preserveCamera ?? this.hasInitialFrame,
+      label: options?.label ?? "model.glb",
+    });
+  }
+
+  mountObject(
+    root: THREE.Object3D,
+    options?: { preserveCamera?: boolean; label?: string },
+  ): ViewportModelStats {
+    const preserveCamera = options?.preserveCamera ?? this.hasInitialFrame;
+    const savedPos = this.activeCamera.position.clone();
+    const savedTarget = this.controls.target.clone();
+    const savedZoom = this.activeCamera.zoom;
+
+    const lastDisposed = this.clearCurrentModel();
+
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    });
+
+    this.currentModel = root;
+    this.currentLabel = options?.label ?? "Model";
+    this.modelAnchor.add(root);
+    this.modelAnchor.updateMatrixWorld(true);
+
+    const box = new THREE.Box3().setFromObject(root);
+    if (!box.isEmpty()) {
+      this.currentBox.copy(box);
+      this.slicer.setBoundsFromBox(box);
+      this.shadowFloor.position.y = box.min.y - 0.05;
+      this.rebuildGrid();
+    }
+
+    this.rebuildOverlays();
+    this.applyMaterialFlags();
+    this.syncSlicingOnCurrentModel();
+
+    if (preserveCamera && this.hasInitialFrame) {
+      this.activeCamera.position.copy(savedPos);
+      this.controls.target.copy(savedTarget);
+      this.activeCamera.zoom = savedZoom;
+      this.activeCamera.updateProjectionMatrix();
+      this.controls.update();
+    } else {
+      this.setCameraPreset("6");
+      this.hasInitialFrame = true;
+    }
+
+    this.reloadCount += 1;
+    return this.collectStats(lastDisposed);
+  }
+
+  setCameraPreset(preset: CameraPresetKey): void {
+    const center = this.currentBox.getCenter(new THREE.Vector3());
+    const size = this.currentBox.getSize(new THREE.Vector3());
+    const radius = Math.max(size.length() * 0.5, 10);
+    const fovRad = THREE.MathUtils.degToRad(this.perspCamera.fov);
+    const dist = (radius / Math.sin(fovRad / 2)) * 1.18;
+
+    const directions: Record<CameraPresetKey, THREE.Vector3> = {
+      "1": new THREE.Vector3(0, 0, 1), // Front
+      "2": new THREE.Vector3(0, 0, -1), // Back
+      "3": new THREE.Vector3(1, 0, 0), // Right
+      "4": new THREE.Vector3(-1, 0, 0), // Left
+      "5": new THREE.Vector3(0, 1, 0.001), // Top
+      "6": new THREE.Vector3(0.85, 0.65, 0.92), // Iso 3/4
+      fit: this.activeCamera.position
+        .clone()
+        .sub(this.controls.target)
+        .lengthSq() > 1e-4
+        ? this.activeCamera.position.clone().sub(this.controls.target)
+        : new THREE.Vector3(0.85, 0.65, 0.92),
+    };
+
+    const dir = directions[preset].clone().normalize();
+    this.controls.target.copy(center);
+    this.activeCamera.position.copy(center).addScaledVector(dir, dist);
+
+    if (this.activeCamera instanceof THREE.OrthographicCamera) {
+      this.updateOrthoFrustum(radius * 2.3);
+      this.activeCamera.zoom = 1;
+    } else {
+      this.activeCamera.near = Math.max(radius * 0.002, 0.05);
+      this.activeCamera.far = Math.max(radius * 120, 4000);
+    }
+
+    this.activeCamera.updateProjectionMatrix();
+    this.controls.update();
+  }
+
+  setOrthographic(enabled: boolean): boolean {
+    if (this.orthographic === enabled) return this.orthographic;
+    const prevPos = this.activeCamera.position.clone();
+    const prevTarget = this.controls.target.clone();
+    const distance = Math.max(prevPos.distanceTo(prevTarget), 1);
+
+    this.orthographic = enabled;
+    this.activeCamera = enabled ? this.orthoCamera : this.perspCamera;
+    this.activeCamera.position.copy(prevPos);
+
+    if (enabled) {
+      const fovRad = THREE.MathUtils.degToRad(this.perspCamera.fov);
+      const visibleHeight = 2 * Math.tan(fovRad / 2) * distance;
+      this.updateOrthoFrustum(visibleHeight);
+      this.orthoCamera.zoom = 1;
+      this.orthoCamera.updateProjectionMatrix();
+    } else {
+      this.perspCamera.updateProjectionMatrix();
+    }
+
+    this.controls.dispose();
+    this.controls = this.createControls(this.activeCamera);
+    this.controls.target.copy(prevTarget);
+    this.controls.update();
+    return this.orthographic;
+  }
+
+  setWireframe(enabled: boolean): boolean {
+    this.wireframe = enabled;
+    this.applyMaterialFlags();
+    return this.wireframe;
+  }
+
+  setShowEdges(enabled: boolean): boolean {
+    this.showEdges = enabled;
+    if (this.edgeOverlay) {
+      this.edgeOverlay.visible = enabled;
+    }
+    return this.showEdges;
+  }
+
+  setShowGrid(enabled: boolean): boolean {
+    this.showGrid = enabled;
+    if (this.gridGroup) {
+      this.gridGroup.visible = enabled;
+    }
+    this.shadowFloor.visible = enabled;
+    return this.showGrid;
+  }
+
+  setTurntable(enabled: boolean): boolean {
+    this.turntable = enabled;
+    return this.turntable;
+  }
+
+  setTheme(theme: ViewportTheme): ViewportTheme {
+    this.theme = theme;
+    const palette = THEME_PALETTE[theme];
+    this.scene.background = new THREE.Color(palette.bg);
+    this.shadowMat.opacity = palette.shadowOpacity;
+    this.rebuildGrid();
+    this.updateEdgeColor();
+    return this.theme;
+  }
+
+  setUnit(unit: LengthUnit): LengthUnit {
+    this.unit = unit;
+    this.rebuildGrid();
+    return this.unit;
+  }
+
+  async exportCurrentGlb(): Promise<ArrayBuffer> {
+    if (!this.currentModel) {
+      throw new Error("No model mounted to export.");
+    }
+    const exporter = new GLTFExporter();
+    return new Promise<ArrayBuffer>((resolve, reject) => {
+      exporter.parse(
+        this.currentModel!,
+        (result) => {
+          if (result instanceof ArrayBuffer) {
+            resolve(result);
+          } else {
+            reject(new Error("Expected binary GLB output from GLTFExporter."));
+          }
+        },
+        (err) => reject(err instanceof Error ? err : new Error(String(err))),
+        { binary: true },
+      );
+    });
+  }
+
+  getCameraSnapshot(): {
+    position: [number, number, number];
+    target: [number, number, number];
+  } {
+    return {
+      position: [
+        this.activeCamera.position.x,
+        this.activeCamera.position.y,
+        this.activeCamera.position.z,
+      ],
+      target: [
+        this.controls.target.x,
+        this.controls.target.y,
+        this.controls.target.z,
+      ],
+    };
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.resizeObserver.disconnect();
+    this.clearCurrentModel();
+    if (this.gridGroup) {
+      disposeObject3D(this.gridGroup);
+      this.scene.remove(this.gridGroup);
+      this.gridGroup = null;
+    }
+    this.slicer.dispose();
+    this.shadowFloor.geometry.dispose();
+    this.shadowMat.dispose();
+    this.controls.dispose();
+    this.envRT.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+
+  private createControls(
+    camera: THREE.PerspectiveCamera | THREE.OrthographicCamera,
+  ): OrbitControls {
+    const ctrl = new OrbitControls(camera, this.renderer.domElement);
+    ctrl.enableDamping = true;
+    ctrl.dampingFactor = 0.08;
+    ctrl.rotateSpeed = 0.85;
+    ctrl.panSpeed = 0.85;
+    ctrl.zoomSpeed = 1.05;
+    return ctrl;
+  }
+
+  private clearCurrentModel(): DisposalStats {
+    let geometries = 0;
+    let materials = 0;
+    let textures = 0;
+
+    for (const target of [this.currentModel, this.edgeOverlay, this.interiorOverlay]) {
+      if (!target) continue;
+      const stats = disposeObject3D(target);
+      geometries += stats.geometries;
+      materials += stats.materials;
+      textures += stats.textures;
+      this.modelAnchor.remove(target);
+    }
+    this.currentModel = null;
+    this.edgeOverlay = null;
+    this.interiorOverlay = null;
+    return { geometries, materials, textures };
+  }
+
+  private rebuildOverlays(): void {
+    if (!this.currentModel) return;
+    const edgeGroup = new THREE.Group();
+    edgeGroup.name = "HardEdgeOverlay";
+    edgeGroup.visible = this.showEdges;
+
+    const interiorGroup = new THREE.Group();
+    interiorGroup.name = "SliceInteriorBackface";
+    interiorGroup.visible = this.slicer.hasActiveSlice();
+
+    const edgeMat = new THREE.LineBasicMaterial({
+      color: THEME_PALETTE[this.theme].edgeColor,
+      transparent: true,
+      opacity: this.theme === "dark" ? 0.38 : 0.48,
+    });
+
+    // 剖面开启时用暖橘色渲染被切开的实体内壁，突出壁厚、孔道与腔体结构
+    const interiorMat = new THREE.MeshStandardMaterial({
+      color: 0xe67e3c,
+      metalness: 0.22,
+      roughness: 0.62,
+      side: THREE.BackSide,
+    });
+
+    this.currentModel.updateMatrixWorld(true);
+    const rootInverse = this.modelAnchor.matrixWorld.clone().invert();
+
+    this.currentModel.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const relMatrix = rootInverse.clone().multiply(obj.matrixWorld);
+
+      const edgesGeo = new THREE.EdgesGeometry(obj.geometry, 24);
+      const lines = new THREE.LineSegments(edgesGeo, edgeMat);
+      lines.applyMatrix4(relMatrix);
+      edgeGroup.add(lines);
+
+      const backMesh = new THREE.Mesh(obj.geometry.clone(), interiorMat);
+      backMesh.applyMatrix4(relMatrix);
+      interiorGroup.add(backMesh);
+    });
+
+    this.edgeOverlay = edgeGroup;
+    this.interiorOverlay = interiorGroup;
+    this.modelAnchor.add(edgeGroup, interiorGroup);
+  }
+
+  private updateEdgeColor(): void {
+    if (!this.edgeOverlay) return;
+    const palette = THEME_PALETTE[this.theme];
+    this.edgeOverlay.traverse((obj) => {
+      if (obj instanceof THREE.LineSegments && obj.material instanceof THREE.LineBasicMaterial) {
+        obj.material.color.setHex(palette.edgeColor);
+        obj.material.opacity = this.theme === "dark" ? 0.38 : 0.48;
+      }
+    });
+  }
+
+  private applyMaterialFlags(): void {
+    if (!this.currentModel) return;
+    this.currentModel.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if ("wireframe" in m) {
+          (m as THREE.MeshStandardMaterial).wireframe = this.wireframe;
+        }
+      }
+    });
+  }
+
+  private syncSlicingOnCurrentModel(): void {
+    const active = this.slicer.hasActiveSlice();
+    if (this.currentModel) {
+      this.slicer.applyToObject(this.currentModel);
+    }
+    if (this.edgeOverlay) {
+      this.slicer.applyToObject(this.edgeOverlay);
+    }
+    if (this.interiorOverlay) {
+      this.interiorOverlay.visible = active && !this.wireframe;
+      this.slicer.applyToObject(this.interiorOverlay);
+    }
+  }
+
+  private rebuildGrid(): void {
+    if (this.gridGroup) {
+      disposeObject3D(this.gridGroup);
+      this.scene.remove(this.gridGroup);
+      this.gridGroup = null;
+    }
+
+    const size = this.currentBox.getSize(new THREE.Vector3());
+    const maxSpan = Math.max(size.x, size.z, this.unit === "m" ? 1 : 40);
+    // 自适应工程步长：按 10 的幂次规整到 2.5~4 倍零件尺寸
+    const rawExtent = maxSpan * 3.2;
+    const magnitude = Math.pow(10, Math.floor(Math.log10(Math.max(rawExtent, 0.1))));
+    const step = magnitude >= 100 ? 10 : magnitude / 10;
+    const divisions = Math.min(60, Math.max(12, Math.round(rawExtent / step)));
+    const gridSize = divisions * step;
+
+    const palette = THEME_PALETTE[this.theme];
+    const group = new THREE.Group();
+    group.name = "AdaptiveStudioGrid";
+    group.visible = this.showGrid;
+
+    const grid = new THREE.GridHelper(
+      gridSize,
+      divisions,
+      palette.gridMajor,
+      palette.gridMinor,
+    );
+    grid.position.y = this.currentBox.min.y - 0.04;
+    group.add(grid);
+
+    // 轻量 X/Z 基准坐标轴指示线
+    const axisHalf = gridSize * 0.5;
+    const yLevel = this.currentBox.min.y - 0.02;
+    const xGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-axisHalf, yLevel, 0),
+      new THREE.Vector3(axisHalf, yLevel, 0),
+    ]);
+    const zGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, yLevel, -axisHalf),
+      new THREE.Vector3(0, yLevel, axisHalf),
+    ]);
+    group.add(
+      new THREE.Line(
+        xGeo,
+        new THREE.LineBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.45 }),
+      ),
+      new THREE.Line(
+        zGeo,
+        new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45 }),
+      ),
+    );
+
+    this.gridGroup = group;
+    this.scene.add(group);
+  }
+
+  private collectStats(lastDisposed: DisposalStats): ViewportModelStats {
+    let triCount = 0;
+    let meshCount = 0;
+    if (this.currentModel) {
+      this.currentModel.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        meshCount += 1;
+        const geo = obj.geometry;
+        if (geo.index) {
+          triCount += Math.floor(geo.index.count / 3);
+        } else if (geo.attributes.position) {
+          triCount += Math.floor(geo.attributes.position.count / 3);
+        }
+      });
+    }
+
+    const size = this.currentBox.getSize(new THREE.Vector3());
+    return {
+      label: this.currentLabel,
+      triCount,
+      meshCount,
+      bboxSize: [size.x, size.y, size.z],
+      bboxMin: [this.currentBox.min.x, this.currentBox.min.y, this.currentBox.min.z],
+      bboxMax: [this.currentBox.max.x, this.currentBox.max.y, this.currentBox.max.z],
+      reloadCount: this.reloadCount,
+      lastDisposed,
+      gpuGeometries: this.renderer.info.memory.geometries,
+      gpuTextures: this.renderer.info.memory.textures,
+    };
+  }
+
+  private updateOrthoFrustum(visibleHeight: number): void {
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    const aspect = width / height;
+    this.orthoCamera.left = (-visibleHeight * aspect) / 2;
+    this.orthoCamera.right = (visibleHeight * aspect) / 2;
+    this.orthoCamera.top = visibleHeight / 2;
+    this.orthoCamera.bottom = -visibleHeight / 2;
+  }
+
+  private resize(): void {
+    if (this.disposed) return;
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    const aspect = width / height;
+
+    this.perspCamera.aspect = aspect;
+    this.perspCamera.updateProjectionMatrix();
+
+    const currentHeight = this.orthoCamera.top - this.orthoCamera.bottom;
+    this.updateOrthoFrustum(currentHeight || 90);
+    this.orthoCamera.updateProjectionMatrix();
+
+    this.renderer.setSize(width, height, false);
+    this.renderer.render(this.scene, this.activeCamera);
+  }
+
+  private startLoop(): void {
+    const tick = (now: number) => {
+      if (this.disposed) return;
+      this.rafId = requestAnimationFrame(tick);
+
+      const dt = Math.min((now - this.lastFrameTime) / 1000, 0.1);
+      this.lastFrameTime = now;
+
+      if (this.turntable && this.currentModel) {
+        const center = this.controls.target;
+        const offset = this.activeCamera.position.clone().sub(center);
+        offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), dt * 0.55);
+        this.activeCamera.position.copy(center).add(offset);
+      }
+
+      this.controls.update();
+      this.renderer.render(this.scene, this.activeCamera);
+
+      this.frameCounter += 1;
+      if (now - this.lastFpsTime >= 500) {
+        const fps = Math.round((this.frameCounter * 1000) / (now - this.lastFpsTime));
+        this.frameCounter = 0;
+        this.lastFpsTime = now;
+        this.onTelemetry?.({
+          fps,
+          gpuGeometries: this.renderer.info.memory.geometries,
+          gpuTextures: this.renderer.info.memory.textures,
+        });
+      }
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+}

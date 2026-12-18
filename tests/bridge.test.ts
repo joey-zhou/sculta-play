@@ -1,0 +1,413 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  computeAcceptKey,
+  DebouncedFileWatcher,
+  decodeGlbFrame,
+  decodeWsFrames,
+  encodeGlbFrame,
+  encodeWsFrame,
+  inspectGlbStats,
+  parseScultaDiagnostics,
+  ScultaRunner,
+  startBridgeServer,
+  WS_OPCODE,
+  type ServerMessage,
+} from "../src/bridge/index.js";
+
+// 构造合法的最小 glTF 2.0 二进制 GLB（单三角形），用于协议与桥接集成测试
+function buildMinimalGlb(scale = 1): Buffer {
+  const json = JSON.stringify({
+    asset: { version: "2.0" },
+    meshes: [
+      {
+        primitives: [
+          {
+            attributes: { POSITION: 0 },
+            indices: 1,
+            mode: 4,
+          },
+        ],
+      },
+    ],
+    accessors: [
+      {
+        count: 3,
+        min: [0, 0, 0],
+        max: [10 * scale, 20 * scale, 5 * scale],
+      },
+      {
+        count: 6,
+      },
+    ],
+  });
+  const jsonBuf = Buffer.from(json, "utf8");
+  const pad = (4 - (jsonBuf.length % 4)) % 4;
+  const paddedJson = Buffer.concat([jsonBuf, Buffer.alloc(pad, 0x20)]);
+  const totalLen = 12 + 8 + paddedJson.length;
+  const header = Buffer.alloc(20);
+  header.writeUInt32LE(0x46546c67, 0); // glTF
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(totalLen, 8);
+  header.writeUInt32LE(paddedJson.length, 12);
+  header.writeUInt32LE(0x4e4f534a, 16); // JSON
+  return Buffer.concat([header, paddedJson]);
+}
+
+// 构造客户端掩码帧以验证服务端 RFC 6455 解码
+function buildMaskedClientFrame(opcode: number, payload: Buffer): Buffer {
+  const mask = Buffer.from([0x37, 0xfa, 0x21, 0x3d]);
+  const masked = Buffer.alloc(payload.length);
+  for (let i = 0; i < payload.length; i++) {
+    masked[i] = payload[i]! ^ mask[i & 3]!;
+  }
+  const len = payload.length;
+  let header: Buffer;
+  if (len < 126) {
+    header = Buffer.from([0x80 | opcode, 0x80 | len]);
+  } else if (len <= 0xffff) {
+    header = Buffer.alloc(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | opcode;
+    header[1] = 0x80 | 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, mask, masked]);
+}
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), "sculta-play-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+describe("Bridge protocol & RFC 6455 WebSocket framing", () => {
+  it("computes RFC 6455 Sec-WebSocket-Accept correctly", () => {
+    expect(computeAcceptKey("dGhlIHNhbXBsZSBub25jZQ==")).toBe(
+      "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+    );
+  });
+
+  it("round-trips SGLB binary frame and rejects corrupted frames", () => {
+    const glb = buildMinimalGlb(2);
+    const packet = encodeGlbFrame(42, glb);
+    const decoded = decodeGlbFrame(packet);
+    expect(decoded.seq).toBe(42);
+    expect(Buffer.from(decoded.glb)).toEqual(glb);
+
+    const stats = inspectGlbStats(decoded.glb);
+    expect(stats).toEqual({
+      triCount: 2,
+      bbox: { min: [0, 0, 0], max: [20, 40, 10], size: [20, 40, 10] },
+    });
+
+    expect(() => decodeGlbFrame(packet.subarray(0, 8))).toThrow(/too short/);
+    expect(() => decodeGlbFrame(packet.subarray(0, packet.length - 1))).toThrow(
+      /length mismatch/,
+    );
+  });
+
+  it("encodes and decodes 7-bit, 16-bit, and 64-bit WS frames plus partial chunks", () => {
+    const small = encodeWsFrame(WS_OPCODE.TEXT, Buffer.from("hello"));
+    const mediumPayload = Buffer.alloc(1024, 0xab);
+    const medium = encodeWsFrame(WS_OPCODE.BINARY, mediumPayload);
+    const largePayload = Buffer.alloc(70_000, 0xcd);
+    const large = encodeWsFrame(WS_OPCODE.BINARY, largePayload);
+
+    const combined = Buffer.concat([small, medium, large]);
+    // 故意从中间拆包，验证 remainder 拼接逻辑
+    const splitAt = small.length + 10;
+    const firstPass = decodeWsFrames(combined.subarray(0, splitAt));
+    expect(firstPass.frames).toHaveLength(1);
+    expect(firstPass.frames[0]!.payload.toString("utf8")).toBe("hello");
+
+    const secondPass = decodeWsFrames(
+      Buffer.concat([firstPass.remainder, combined.subarray(splitAt)]),
+    );
+    expect(secondPass.frames).toHaveLength(2);
+    expect(secondPass.frames[0]!.payload).toEqual(mediumPayload);
+    expect(secondPass.frames[1]!.payload).toEqual(largePayload);
+    expect(secondPass.remainder.length).toBe(0);
+
+    // 验证客户端掩码帧解码
+    const maskedFrame = buildMaskedClientFrame(
+      WS_OPCODE.TEXT,
+      Buffer.from('{"type":"ping","t":123}'),
+    );
+    const unmasked = decodeWsFrames(maskedFrame);
+    expect(unmasked.frames).toHaveLength(1);
+    expect(unmasked.frames[0]!.masked).toBe(true);
+    expect(unmasked.frames[0]!.payload.toString("utf8")).toBe(
+      '{"type":"ping","t":123}',
+    );
+  });
+});
+
+describe("Sculta stderr parser, isolated runner & debounced watcher", () => {
+  it("extracts line/column diagnostics from Rust-style and inline sculta stderr", () => {
+    const rustStyle = parseScultaDiagnostics(
+      "error[E012]: unknown primitive 'cylndr'\n  --> flange.sculta:7:11\n",
+      1,
+    );
+    expect(rustStyle.diagnostics[0]).toMatchObject({
+      severity: "error",
+      line: 7,
+      column: 11,
+      code: "E012",
+    });
+    expect(rustStyle.summary).toContain("line 7:11");
+
+    const inlineStyle = parseScultaDiagnostics(
+      "flange.sculta:12:4: expected numeric radius",
+      1,
+    );
+    expect(inlineStyle.diagnostics[0]).toMatchObject({
+      line: 12,
+      column: 4,
+      message: "expected numeric radius",
+    });
+
+    const strictFail = parseScultaDiagnostics("", 3);
+    expect(strictFail.diagnostics[0]?.code).toBe("STRICT_MANIFOLD");
+  });
+
+  it("executes isolated subprocess, enforces timeout kill, and parses outputs", async () => {
+    const dir = await makeTempDir();
+    const mockScript = path.join(dir, "mock-sculta.mjs");
+    await writeFile(
+      mockScript,
+      `
+import fs from "node:fs";
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+const outIdx = process.argv.indexOf("--out");
+const drawIdx = process.argv.indexOf("--draw");
+if (input.includes("HANG")) {
+  setTimeout(() => {}, 10000);
+} else if (input.includes("FAIL")) {
+  fs.writeSync(2, "error[E001]: bad radius\\n  --> flange.sculta:4:9\\n");
+  process.exitCode = 1;
+} else {
+  const json = JSON.stringify({
+    asset: { version: "2.0" },
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+    accessors: [{ count: 3, min: [-10, -5, -2], max: [10, 5, 2] }, { count: 9 }]
+  });
+  const jb = Buffer.from(json, "utf8");
+  const pad = (4 - (jb.length % 4)) % 4;
+  const pj = Buffer.concat([jb, Buffer.alloc(pad, 0x20)]);
+  const h = Buffer.alloc(20);
+  h.writeUInt32LE(0x46546c67, 0);
+  h.writeUInt32LE(2, 4);
+  h.writeUInt32LE(20 + pj.length, 8);
+  h.writeUInt32LE(pj.length, 12);
+  h.writeUInt32LE(0x4e4f534a, 16);
+  fs.writeFileSync(process.argv[outIdx + 1], Buffer.concat([h, pj]));
+  if (drawIdx !== -1) {
+    fs.writeFileSync(process.argv[drawIdx + 1], "<svg/>");
+  }
+  process.stdout.write("WT=ok\\n");
+}
+`,
+      "utf8",
+    );
+
+    const runner = new ScultaRunner({
+      scultaBin: process.execPath,
+      scultaArgsPrefix: [mockScript],
+      timeoutMs: 5000,
+    });
+    const shortTimeoutRunner = new ScultaRunner({
+      scultaBin: process.execPath,
+      scultaArgsPrefix: [mockScript],
+      timeoutMs: 250,
+    });
+
+    try {
+      const ok = await runner.evaluate("box(20, 10, 4)");
+      expect(ok.ok).toBe(true);
+      if (ok.ok) {
+        expect(ok.triCount).toBe(3);
+        expect(ok.bbox?.size).toEqual([20, 10, 4]);
+        expect(ok.svg).toBe("<svg/>");
+        expect(ok.lint).toBe("WATER-TIGHT");
+      }
+
+      const fail = await runner.evaluate("FAIL");
+      expect(fail.ok).toBe(false);
+      if (!fail.ok) {
+        expect(fail.exitCode).toBe(1);
+        expect(fail.diagnostics[0]?.line).toBe(4);
+      }
+
+      const timedOut = await shortTimeoutRunner.evaluate("HANG");
+      expect(timedOut.ok).toBe(false);
+      if (!timedOut.ok) {
+        expect(timedOut.timedOut).toBe(true);
+      }
+    } finally {
+      await runner.dispose();
+      await shortTimeoutRunner.dispose();
+    }
+  });
+
+  it("debounces rapid edits and suppresses duplicate identical saves", async () => {
+    const dir = await makeTempDir();
+    const target = path.join(dir, "part.sculta");
+    await writeFile(target, "v1", "utf8");
+
+    const seen: string[] = [];
+    const watcher = new DebouncedFileWatcher({
+      filePath: target,
+      debounceMs: 35,
+      onChange: (content) => {
+        seen.push(content);
+      },
+    });
+
+    try {
+      watcher.start(true);
+      await new Promise((r) => setTimeout(r, 60));
+      expect(seen).toEqual(["v1"]);
+
+      // 连续快速写入应折叠为最后一次内容
+      await writeFile(target, "v2", "utf8");
+      await writeFile(target, "v3", "utf8");
+      await new Promise((r) => setTimeout(r, 120));
+      expect(seen).toEqual(["v1", "v3"]);
+
+      // 写入相同内容不应重复求值
+      await writeFile(target, "v3", "utf8");
+      await new Promise((r) => setTimeout(r, 90));
+      expect(seen).toEqual(["v1", "v3"]);
+    } finally {
+      watcher.close();
+    }
+  });
+});
+
+describe("127.0.0.1 HTTP/WS watch bridge integration", () => {
+  it("streams initial GLB, pushes hot-reload updates, and preserves last valid model on error", async () => {
+    const dir = await makeTempDir();
+    const target = path.join(dir, "flange.sculta");
+    const mockScript = path.join(dir, "mock-sculta.mjs");
+
+    await writeFile(target, "scale=1", "utf8");
+    await writeFile(
+      mockScript,
+      `
+import fs from "node:fs";
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+const outIdx = process.argv.indexOf("--out");
+if (input.includes("SYNTAX_ERR")) {
+  fs.writeSync(2, "flange.sculta:2:1: unexpected token\\n");
+  process.exitCode = 1;
+} else {
+const scale = Number(input.split("=")[1] || "1");
+const json = JSON.stringify({
+  asset: { version: "2.0" },
+  meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+  accessors: [{ count: 3, min: [0, 0, 0], max: [10 * scale, 10 * scale, 2] }, { count: 3 * scale }]
+});
+const jb = Buffer.from(json, "utf8");
+const pad = (4 - (jb.length % 4)) % 4;
+const pj = Buffer.concat([jb, Buffer.alloc(pad, 0x20)]);
+const h = Buffer.alloc(20);
+h.writeUInt32LE(0x46546c67, 0);
+h.writeUInt32LE(2, 4);
+h.writeUInt32LE(20 + pj.length, 8);
+h.writeUInt32LE(pj.length, 12);
+h.writeUInt32LE(0x4e4f534a, 16);
+fs.writeFileSync(process.argv[outIdx + 1], Buffer.concat([h, pj]));
+}
+`,
+      "utf8",
+    );
+
+    const server = await startBridgeServer({
+      version: "0.1.0",
+      port: 0,
+      targetFile: target,
+      watch: true,
+      scultaBin: process.execPath,
+      scultaArgsPrefix: [mockScript],
+      debounceMs: 25,
+    });
+
+    const receivedJson: ServerMessage[] = [];
+    const receivedBinary: Array<{ seq: number; bytes: number }> = [];
+    const ws = new WebSocket(server.wsUrl);
+    ws.binaryType = "arraybuffer";
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ws.addEventListener("open", () => resolve());
+        ws.addEventListener("error", (e) => reject(e));
+      });
+
+      ws.addEventListener("message", (event) => {
+        if (typeof event.data === "string") {
+          receivedJson.push(JSON.parse(event.data) as ServerMessage);
+        } else if (event.data instanceof ArrayBuffer) {
+          const decoded = decodeGlbFrame(event.data);
+          receivedBinary.push({ seq: decoded.seq, bytes: decoded.glb.byteLength });
+        }
+      });
+
+      const waitUntil = async (pred: () => boolean, timeoutMs = 4000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (!pred()) {
+          if (Date.now() > deadline) throw new Error("Timed out waiting for WS state");
+          await new Promise((r) => setTimeout(r, 20));
+        }
+      };
+
+      await waitUntil(() => receivedBinary.length >= 1);
+      expect(receivedJson.some((m) => m.type === "hello")).toBe(true);
+      expect(receivedJson.some((m) => m.type === "mesh" && m.triCount === 1)).toBe(
+        true,
+      );
+
+      // 触发热重载修改
+      await writeFile(target, "scale=4", "utf8");
+      await waitUntil(() =>
+        receivedJson.some((m) => m.type === "mesh" && m.triCount === 4),
+      );
+      expect(receivedBinary.length).toBeGreaterThanOrEqual(2);
+
+      // 触发语法错误：应收到 error 帧且 /api/model.glb 仍保留上一帧有效模型
+      await writeFile(target, "SYNTAX_ERR", "utf8");
+      await waitUntil(() => receivedJson.some((m) => m.type === "error"));
+
+      const modelRes = await fetch(`${server.url}/api/model.glb`);
+      expect(modelRes.status).toBe(200);
+      const glbBuf = new Uint8Array(await modelRes.arrayBuffer());
+      expect(inspectGlbStats(glbBuf)?.triCount).toBe(4);
+
+      const healthRes = await fetch(`${server.url}/api/health`);
+      const health = (await healthRes.json()) as { ok: boolean; hasModel: boolean; lastError: string | null };
+      expect(health.ok).toBe(true);
+      expect(health.hasModel).toBe(true);
+      expect(health.lastError).toContain("line 2:1");
+    } finally {
+      ws.close();
+      await server.close();
+    }
+  });
+});

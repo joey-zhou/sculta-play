@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>sculta-play — 60fps Metallic PBR 3D Viewport</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Cpath d='M16 5l10 5.8v10.4L16 27 6 21.2V10.8z' fill='none' stroke='%2338bdf8' stroke-width='2.2'/%3E%3Cpath d='M16 5v11m0 0l10-5.2M16 16L6 10.8' stroke='%2394a3b8' stroke-width='1.6'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <div id="viewport-stage" aria-label="3D PBR Viewport">
+        <div id="viewport-canvas"></div>
+        <div id="drop-overlay" class="hidden" aria-hidden="true">
+          <div class="drop-card">
+            <div class="drop-title">Drop .glb to inspect</div>
+            <div class="drop-sub">Camera &amp; clipping planes stay locked</div>
+          </div>
+        </div>
+      </div>
+
+      <header id="topbar">
+        <div class="bar-group bar-left">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true"></span>
+            <span class="brand-name">sculta-play</span>
+          </div>
+          <div id="status-pill" class="pill pill-standalone" title="Connection state">
+            <span class="dot"></span>
+            <span id="status-text">GALLERY</span>
+          </div>
+          <div id="eval-pill" class="pill pill-mono hidden" title="Last evaluation time">
+            <span id="eval-ms">0.0 ms</span>
+          </div>
+          <div id="lint-pill" class="pill pill-lint hidden" title="Manifold status">
+            <span id="lint-text">WATER-TIGHT</span>
+          </div>
+        </div>
+
+        <div class="bar-group bar-center" role="toolbar" aria-label="Camera views">
+          <button class="btn-icon" data-view="1" title="Front view (1)">1</button>
+          <button class="btn-icon" data-view="2" title="Back view (2)">2</button>
+          <button class="btn-icon" data-view="3" title="Right view (3)">3</button>
+          <button class="btn-icon" data-view="4" title="Left view (4)">4</button>
+          <button class="btn-icon" data-view="5" title="Top view (5)">5</button>
+          <button class="btn-icon" data-view="6" title="Isometric view (6)">Iso</button>
+          <button class="btn-icon" data-view="fit" title="Fit to view (F)">Fit</button>
+          <span class="bar-sep"></span>
+          <button id="btn-ortho" class="btn-icon" title="Toggle Orthographic (O)">Ortho</button>
+        </div>
+
+        <div class="bar-group bar-right" role="toolbar" aria-label="Viewport tools">
+          <button id="btn-edges" class="btn-icon active" title="Hard edges (E)">Edges</button>
+          <button id="btn-wire" class="btn-icon" title="Wireframe (W)">Wire</button>
+          <button id="btn-grid" class="btn-icon active" title="Grid (G)">Grid</button>
+          <button id="btn-spin" class="btn-icon" title="Turntable spin">Spin</button>
+          <button id="btn-unit" class="btn-icon" title="Toggle mm / m">mm</button>
+          <button id="btn-theme" class="btn-icon" title="Toggle Dark / Light (T)">Light</button>
+          <span class="bar-sep"></span>
+          <button id="btn-export-glb" class="btn-primary" title="Download current mesh as .glb">
+            Export .glb
+          </button>
+          <button id="btn-toggle-panel" class="btn-icon active" title="Toggle Inspector">
+            Panel
+          </button>
+        </div>
+      </header>
+
+      <div id="error-banner" class="hidden" role="alert">
+        <div class="error-head">
+          <span class="error-badge">EVAL ERROR</span>
+          <span id="error-summary" class="error-summary"></span>
+          <span class="error-note">Last valid mesh kept</span>
+          <button id="btn-error-details" class="btn-ghost" type="button">Details</button>
+          <button id="btn-error-dismiss" class="btn-ghost" type="button" aria-label="Dismiss">
+            ×
+          </button>
+        </div>
+        <pre id="error-stderr" class="error-stderr hidden"></pre>
+      </div>
+
+      <aside id="inspector" aria-label="Inspector panel">
+        <section class="panel-section">
+          <div class="section-head">
+            <span class="section-title">Cross-Section Slicer</span>
+            <button id="btn-slicer-reset" class="btn-ghost" type="button" title="Reset slicer (R)">
+              Reset
+            </button>
+          </div>
+
+          <div class="slicer-row" data-axis="x">
+            <label class="axis-toggle axis-x">
+              <input id="slice-x-en" type="checkbox" />
+              <span>X</span>
+            </label>
+            <input id="slice-x-slider" class="axis-slider slider-x" type="range" min="0" max="1000" value="500" />
+            <span id="slice-x-val" class="axis-val">0.0 mm</span>
+            <button id="slice-x-flip" class="btn-flip" type="button" title="Flip X clip side">⇄</button>
+          </div>
+
+          <div class="slicer-row" data-axis="y">
+            <label class="axis-toggle axis-y">
+              <input id="slice-y-en" type="checkbox" />
+              <span>Y</span>
+            </label>
+            <input id="slice-y-slider" class="axis-slider slider-y" type="range" min="0" max="1000" value="500" />
+            <span id="slice-y-val" class="axis-val">0.0 mm</span>
+            <button id="slice-y-flip" class="btn-flip" type="button" title="Flip Y clip side">⇄</button>
+          </div>
+
+          <div class="slicer-row" data-axis="z">
+            <label class="axis-toggle axis-z">
+              <input id="slice-z-en" type="checkbox" />
+              <span>Z</span>
+            </label>
+            <input id="slice-z-slider" class="axis-slider slider-z" type="range" min="0" max="1000" value="500" />
+            <span id="slice-z-val" class="axis-val">0.0 mm</span>
+            <button id="slice-z-flip" class="btn-flip" type="button" title="Flip Z clip side">⇄</button>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-head">
+            <span class="section-title">Studio Gallery</span>
+            <label class="btn-ghost file-trigger" title="Load local .glb file">
+              Open .glb
+              <input id="file-glb-input" type="file" accept=".glb,.gltf" hidden />
+            </label>
+          </div>
+          <div id="preset-list" class="preset-list"></div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-head">
+            <span class="section-title">Telemetry</span>
+            <span id="active-label" class="label-chip">CNC Mounting Flange</span>
+          </div>
+          <div class="metrics-grid">
+            <div class="metric">
+              <span class="metric-key">Triangles</span>
+              <span id="metric-tris" class="metric-val">—</span>
+            </div>
+            <div class="metric">
+              <span class="metric-key">Frame Rate</span>
+              <span id="metric-fps" class="metric-val">60 fps</span>
+            </div>
+            <div class="metric metric-wide">
+              <span class="metric-key">Bounding Box</span>
+              <span id="metric-bbox" class="metric-val">—</span>
+            </div>
+            <div class="metric">
+              <span class="metric-key">Reloads</span>
+              <span id="metric-reloads" class="metric-val">0</span>
+            </div>
+            <div class="metric">
+              <span class="metric-key">GPU Geos</span>
+              <span id="metric-vram" class="metric-val">0</span>
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <footer id="hud-hint">
+        <span>Drag: Orbit</span>
+        <span>Right-Drag: Pan</span>
+        <span>1–6: Views</span>
+        <span>W: Wire</span>
+        <span>E: Edges</span>
+        <span>R: Reset Slice</span>
+      </footer>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

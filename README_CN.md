@@ -68,20 +68,19 @@ flowchart LR
 
 ## 快速开始
 
-> **说明**：当前仓库处于初始化骨架阶段（`v0.1.0`），全部依赖来自公开 npm 仓库，单仓完全自包含、`git clone` 后可直接构建运行。核心 Three.js 视口与 `--watch` 热重载桥正按[路线图](#路线图)逐步落地。
-
 ```bash
-# 1. 确认本机已安装 sculta CLI
+# 1. 确认本机已安装 sculta CLI（纯展厅 / 拖放 .glb 预览无需安装）
 sculta --version
 
-# 2. 启动实时热重载 3D 预览（Milestone 1 完成后可用）
-npx sculta-play --watch flange.sculta
+# 2. 启动实时热重载 3D 预览
+npx sculta-play --watch examples/flange.sculta
 
-# 3. 本地开发
+# 3. 本地开发与验证
 git clone https://github.com/joey-zhou/sculta-play.git
 cd sculta-play
 pnpm install
-pnpm run dev
+pnpm run dev        # 启动免安装金属 PBR 展厅与 .glb 拖放预览
+pnpm run typecheck && pnpm test && pnpm run build
 ```
 
 ### 运行要求
@@ -95,7 +94,7 @@ pnpm run dev
 ## 路线图
 
 - [x] **M0 — 仓库骨架与架构规范**：MIT TypeScript / Vite / Three.js 工程骨架、零依赖 CLI 参数解析与子进程隔离设计文档。
-- [ ] **M1 — 60fps PBR 视口与 `--watch` 热重载桥**：文件监听防抖、独立 `sculta` 子进程调度、二进制 WebSocket `.glb` 推送、工作室光照与相机视角保持。
+- [x] **M1 — 60fps PBR 视口、实时剖面切片与 `--watch` 热重载桥**：`127.0.0.1` 本地 HTTP/WS 服务、40ms 防抖监听、`shell: false` + 15s 超时隔离 `sculta` 子进程、二进制 WebSocket `.glb` 推送、PMREM 金属工作室光照、严格显存回收、相机视角保持、X/Y/Z 实时剖面切片与内置 4 零件静态 GitHub Pages 展厅。
 - [ ] **M2 — 交互式剖面切片、Lint 浮层与工程蓝图**：实时 X/Y/Z 剖切面、工艺诊断标牌、分屏 `.svg` 工程图与 `.3mf`/`.step`/`.stl` 一键导出。
 - [ ] **M3 — 静态 GitHub Pages 在线展厅与预设**：免安装在线示例库、本地 `.glb` 拖放查看及 360° 旋转演示导出。
 

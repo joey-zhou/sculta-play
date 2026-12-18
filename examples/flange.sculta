@@ -1,0 +1,9 @@
+// Parametric mounting flange for sculta-play --watch verification.
+// Edit bore_radius or bolt_radius and save to verify <50ms hot-reload.
+units("mm")
+
+flange = box(96, 64, 14)
+  | bevel("vertical", 8, segs=4)
+  | mat("brushed_steel", color=(0.72, 0.76, 0.82), metallic=0.92, roughness=0.24)
+  | cut(cyl(18, 20))
+  | cut(cyl(4.5, 20), at=[(-34, -20, 0), (-34, 20, 0), (34, -20, 0), (34, 20, 0)])
