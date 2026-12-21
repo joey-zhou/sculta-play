@@ -6,6 +6,7 @@
 
 [English](./README.md) | [简体中文](./README_CN.md) | [架构设计](./docs/ARCHITECTURE.md)
 
+[![npm](https://img.shields.io/npm/v/sculta-play.svg)](https://www.npmjs.com/package/sculta-play)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6.svg)](https://www.typescriptlang.org/)
 [![Three.js](https://img.shields.io/badge/Three.js-WebGL2-black.svg)](https://threejs.org/)
