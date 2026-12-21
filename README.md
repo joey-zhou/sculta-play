@@ -13,9 +13,9 @@
 [![Node](https://img.shields.io/badge/Node-%3E%3D22-339933.svg)](https://nodejs.org/)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-38bdf8.svg)](https://joey-zhou.github.io/sculta-play/)
 
-<br />
+**▶ [Launch Zero-Install Live 3D Playground (GitHub Pages)](https://joey-zhou.github.io/sculta-play/)** — inspect 4 built-in metallic CAD parts, slice X/Y/Z live, view dimensioned `.svg` blueprints, or drop any `.glb` file right in your browser.
 
-![sculta-play live PBR hot-reload, X/Y/Z cross-section slicer, orthographic SVG blueprint, and 3MF export demo](./docs/demo.gif)
+![sculta-play live PBR hot-reload, X/Y/Z cross-section slicer, orthographic SVG blueprint, and 3MF export demo](https://raw.githubusercontent.com/joey-zhou/sculta-play/main/docs/demo.gif)
 
 </div>
 
@@ -103,6 +103,11 @@ pnpm run typecheck && pnpm test && pnpm run build
 - [x] **M3 — Static GitHub Pages Playground, Assembly Tree & 360° Recorder**: Hosted zero-install browser gallery workflow (`dist/web`), interactive multi-part Assembly Tree (hide/highlight/isolate), drag-and-drop `.glb` inspection, and built-in zero-dependency 360° turntable `.gif` / `.webm` recorder.
 
 ---
+
+## Sculta Community Ecosystem
+
+- **[`wrong-nebula/sculta`](https://github.com/wrong-nebula/sculta)** — The pure-Rust headless B-rep 3D modeling engine & MCP server that `sculta-play` pairs with.
+- **[`ScultOMattic 3DVM`](https://github.com/soulclayDj/scultomatic)** ([Live App](https://soulclaydj.github.io/scultomatic/)) — A retro-futuristic browser vending machine built on Sculta WASM for turning live parameter dials and dispensing `.glb`, `.stl`, `.3mf`, `.step`, and `.svg` parts.
 
 ## Contributing
 

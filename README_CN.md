@@ -13,7 +13,7 @@
 [![Node](https://img.shields.io/badge/Node-%3E%3D22-339933.svg)](https://nodejs.org/)
 [![在线体验](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-GitHub%20Pages-38bdf8.svg)](https://joey-zhou.github.io/sculta-play/)
 
-<br />
+**▶ [立即打开免安装在线 3D 展厅（GitHub Pages）](https://joey-zhou.github.io/sculta-play/)** — 浏览器直接体验 4 个金属 PBR 机械零件、X/Y/Z 实时剖面切片、矢量三视图蓝图与本地 `.glb` 拖放预览。
 
 ![sculta-play 实时金属 PBR 热重载、X/Y/Z 剖面切片、矢量工程蓝图与 3MF 导出演示](./docs/demo.gif)
 
@@ -103,6 +103,11 @@ pnpm run typecheck && pnpm test && pnpm run build
 - [x] **M3 — 静态 GitHub Pages 展厅、装配体树与 360° 转盘录制**：免安装 GitHub Pages 部署工作流、多零件装配体隐藏/高亮/隔离树、本地 `.glb` 拖放查看及内置零依赖 360° `.gif`/`.webm` 录制器。
 
 ---
+
+## Sculta 社区生态
+
+- **[`wrong-nebula/sculta`](https://github.com/wrong-nebula/sculta)** — `sculta-play` 伴生适配的纯 Rust 无头 B-Rep 3D 建模引擎与 MCP 服务。
+- **[`ScultOMattic 3DVM`](https://github.com/soulclayDj/scultomatic)**（[在线体验](https://soulclaydj.github.io/scultomatic/)）— 基于 Sculta WASM 的复古参数旋钮式浏览器 3D 零件生成器，支持实时调参并导出 `.glb`、`.stl`、`.3mf`、`.step` 与 `.svg`。
 
 ## 参与贡献
 
