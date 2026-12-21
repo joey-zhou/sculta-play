@@ -45,7 +45,6 @@ export interface BridgeServerOptions {
   scultaArgsPrefix?: readonly string[];
   debounceMs?: number;
   timeoutMs?: number;
-  runInspectLint?: boolean;
   webRootDir?: string;
   onLog?: (line: string) => void;
 }
@@ -92,7 +91,6 @@ export async function startBridgeServer(
     scultaBin: options.scultaBin,
     ...(options.scultaArgsPrefix ? { scultaArgsPrefix: options.scultaArgsPrefix } : {}),
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-    ...(options.runInspectLint !== undefined ? { runInspectLint: options.runInspectLint } : {}),
   });
 
   let seq = 0;

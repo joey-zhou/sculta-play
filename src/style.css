@@ -109,8 +109,8 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 7px 12px;
+  gap: 6px;
+  padding: 6px 10px;
   border: 1px solid var(--panel-border);
   border-radius: 12px;
   background: var(--panel-bg);
@@ -121,15 +121,17 @@ body,
 .bar-group {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex-wrap: nowrap;
+  min-width: 0;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding-right: 4px;
+  gap: 7px;
+  padding-right: 2px;
+  flex-shrink: 0;
 }
 
 .brand-mark {
@@ -138,6 +140,7 @@ body,
   border-radius: 4px;
   background: linear-gradient(135deg, #38bdf8 0%, #818cf8 100%);
   box-shadow: 0 0 10px rgba(56, 189, 248, 0.45);
+  flex-shrink: 0;
 }
 
 .brand-name {
@@ -145,6 +148,7 @@ body,
   font-weight: 700;
   font-size: 13px;
   letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
 .bar-sep {
@@ -157,14 +161,23 @@ body,
 .pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
+  gap: 5px;
+  padding: 3px 8px;
   border-radius: 999px;
   border: 1px solid var(--panel-border);
   background: transparent;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+#status-text {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pill-mono {
@@ -233,13 +246,15 @@ button,
 }
 
 .btn-icon {
-  padding: 4px 7px;
+  padding: 4px 6px;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
   font-size: 12px;
   font-weight: 500;
   color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
@@ -263,13 +278,15 @@ button,
 }
 
 .btn-primary {
-  padding: 5px 10px;
+  padding: 5px 9px;
   border: 1px solid rgba(56, 189, 248, 0.45);
   border-radius: 7px;
   background: var(--accent-bg);
   color: var(--accent);
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .btn-primary:hover {
@@ -902,7 +919,7 @@ button,
   pointer-events: none;
 }
 
-@media (max-width: 1040px) {
+@media (max-width: 1160px) {
   .bar-center {
     display: none;
   }

@@ -172,20 +172,23 @@ function showToast(message: string): void {
 }
 
 function formatLength(value: number): string {
-  const scaled = currentUnit === "m" ? value / 1000 : value;
+  const mm = value * viewport.getMmPerUnit();
+  const scaled = currentUnit === "m" ? mm / 1000 : mm;
   const decimals = currentUnit === "m" ? 3 : 1;
   return `${scaled.toFixed(decimals)} ${currentUnit}`;
 }
 
 function formatCoord(value: number): string {
-  const scaled = currentUnit === "m" ? value / 1000 : value;
+  const mm = value * viewport.getMmPerUnit();
+  const scaled = currentUnit === "m" ? mm / 1000 : mm;
   const decimals = currentUnit === "m" ? 3 : 1;
   const sign = scaled >= 0 ? "+" : "";
   return `${sign}${scaled.toFixed(decimals)} ${currentUnit}`;
 }
 
 function formatBbox(size: [number, number, number]): string {
-  const factor = currentUnit === "m" ? 0.001 : 1;
+  const mmFactor = viewport.getMmPerUnit();
+  const factor = currentUnit === "m" ? mmFactor * 0.001 : mmFactor;
   const d = currentUnit === "m" ? 3 : 1;
   return `${(size[0] * factor).toFixed(d)} × ${(size[1] * factor).toFixed(d)} × ${(size[2] * factor).toFixed(d)} ${currentUnit}`;
 }
@@ -276,6 +279,7 @@ function refreshBlueprintIfOpen(): void {
   const svg = generateOrthographicBlueprintSvg(model, {
     label: lastModelStats?.label ?? "Model",
     unit: currentUnit,
+    scaleToMm: viewport.getMmPerUnit(),
     ...(lastModelStats ? { triCount: lastModelStats.triCount } : {}),
   });
   setBlueprintSvgContent(svg, "ORTHO 3-VIEW");
@@ -553,7 +557,11 @@ async function handleExport(format: ExportFormat): Promise<void> {
 
   try {
     if (format === "3mf") {
-      const bytes = exportObjectTo3mf(model, lastModelStats?.label ?? baseName);
+      const bytes = exportObjectTo3mf(
+        model,
+        lastModelStats?.label ?? baseName,
+        viewport.getMmPerUnit(),
+      );
       triggerBrowserDownload(bytes, fileName, "model/3mf");
       showToast(`Exported ${fileName} (${formatBytes(bytes.byteLength)})`);
     } else if (format === "stl") {
@@ -570,6 +578,7 @@ async function handleExport(format: ExportFormat): Promise<void> {
         generateOrthographicBlueprintSvg(model, {
           label: lastModelStats?.label ?? baseName,
           unit: currentUnit,
+          scaleToMm: viewport.getMmPerUnit(),
           ...(lastModelStats ? { triCount: lastModelStats.triCount } : {}),
         });
       triggerBrowserDownload(svg, fileName, "image/svg+xml;charset=utf-8");
@@ -983,6 +992,7 @@ window.__scultaPlay = {
     return generateOrthographicBlueprintSvg(model, {
       label: lastModelStats?.label ?? "Model",
       unit: currentUnit,
+      scaleToMm: viewport.getMmPerUnit(),
       ...(lastModelStats ? { triCount: lastModelStats.triCount } : {}),
     });
   },

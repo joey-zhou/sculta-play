@@ -17,6 +17,8 @@ export interface ViewportModelStats {
   bboxSize: [number, number, number];
   bboxMin: [number, number, number];
   bboxMax: [number, number, number];
+  /** 1 个场景坐标单位对应的毫米数（标准 glTF 2.0 米制模型为 1000，内置毫米模型为 1） */
+  mmPerUnit: number;
   reloadCount: number;
   lastDisposed: DisposalStats;
   gpuGeometries: number;
@@ -96,6 +98,8 @@ export class StudioViewport {
   private readonly slicer: SectionSlicer;
 
   private readonly modelAnchor = new THREE.Group();
+  private readonly keyLight: THREE.DirectionalLight;
+  private readonly rimLight: THREE.DirectionalLight;
   private readonly shadowFloor: THREE.Mesh;
   private readonly shadowMat: THREE.ShadowMaterial;
   private gridGroup: THREE.Group | null = null;
@@ -105,6 +109,7 @@ export class StudioViewport {
   private highlightOverlay: THREE.Group | null = null;
   private partEntries: PartEntry[] = [];
   private highlightedPartId: string | null = null;
+  private mmPerUnit = 1;
   private currentBox = new THREE.Box3(
     new THREE.Vector3(-48, 0, -32),
     new THREE.Vector3(48, 30, 32),
@@ -173,22 +178,22 @@ export class StudioViewport {
     const hemi = new THREE.HemisphereLight(0xf1f5f9, 0x1e293b, 0.45);
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.55);
-    keyLight.position.set(120, 180, 130);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.camera.near = 10;
-    keyLight.shadow.camera.far = 600;
-    keyLight.shadow.camera.left = -140;
-    keyLight.shadow.camera.right = 140;
-    keyLight.shadow.camera.top = 140;
-    keyLight.shadow.camera.bottom = -140;
-    keyLight.shadow.bias = -0.0004;
-    this.scene.add(keyLight);
+    this.keyLight = new THREE.DirectionalLight(0xffffff, 1.55);
+    this.keyLight.position.set(120, 180, 130);
+    this.keyLight.castShadow = true;
+    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.shadow.camera.near = 10;
+    this.keyLight.shadow.camera.far = 600;
+    this.keyLight.shadow.camera.left = -140;
+    this.keyLight.shadow.camera.right = 140;
+    this.keyLight.shadow.camera.top = 140;
+    this.keyLight.shadow.camera.bottom = -140;
+    this.keyLight.shadow.bias = -0.0004;
+    this.scene.add(this.keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.75);
-    rimLight.position.set(-140, 80, -110);
-    this.scene.add(rimLight);
+    this.rimLight = new THREE.DirectionalLight(0x93c5fd, 0.75);
+    this.rimLight.position.set(-140, 80, -110);
+    this.scene.add(this.rimLight);
 
     const aspect = width / height;
     this.perspCamera = new THREE.PerspectiveCamera(36, aspect, 0.1, 20_000);
@@ -211,10 +216,11 @@ export class StudioViewport {
     this.shadowMat = new THREE.ShadowMaterial({
       opacity: THEME_PALETTE[this.theme].shadowOpacity,
     });
-    const floorGeo = new THREE.PlaneGeometry(2000, 2000);
+    const floorGeo = new THREE.PlaneGeometry(1, 1);
     floorGeo.rotateX(-Math.PI / 2);
     this.shadowFloor = new THREE.Mesh(floorGeo, this.shadowMat);
     this.shadowFloor.receiveShadow = true;
+    this.shadowFloor.scale.set(2000, 1, 2000);
     this.shadowFloor.position.y = -0.05;
     this.scene.add(this.shadowFloor);
 
@@ -240,6 +246,10 @@ export class StudioViewport {
 
   getCurrentModel(): THREE.Object3D | null {
     return this.currentModel;
+  }
+
+  getMmPerUnit(): number {
+    return this.mmPerUnit;
   }
 
   getCanvas(): HTMLCanvasElement {
@@ -362,13 +372,20 @@ export class StudioViewport {
     return this.mountObject(gltf.scene, {
       preserveCamera: options?.preserveCamera ?? this.hasInitialFrame,
       label: options?.label ?? "model.glb",
+      isGltfSource: true,
     });
   }
 
   mountObject(
     root: THREE.Object3D,
-    options?: { preserveCamera?: boolean; label?: string },
+    options?: {
+      preserveCamera?: boolean;
+      label?: string;
+      isGltfSource?: boolean;
+      mmPerUnit?: number;
+    },
   ): ViewportModelStats {
+    const prevMmPerUnit = this.mmPerUnit;
     const preserveCamera = options?.preserveCamera ?? this.hasInitialFrame;
     const savedPos = this.activeCamera.position.clone();
     const savedTarget = this.controls.target.clone();
@@ -391,16 +408,28 @@ export class StudioViewport {
     const box = new THREE.Box3().setFromObject(root);
     if (!box.isEmpty()) {
       this.currentBox.copy(box);
+      this.mmPerUnit =
+        options?.mmPerUnit ??
+        this.detectMmPerUnit(root, box, Boolean(options?.isGltfSource));
       this.slicer.setBoundsFromBox(box);
-      this.shadowFloor.position.y = box.min.y - 0.05;
+      this.syncLightingAndFloor(box);
       this.rebuildGrid();
+    } else {
+      this.mmPerUnit = options?.mmPerUnit ?? (options?.isGltfSource ? 1000 : 1);
     }
 
     this.rebuildOverlays();
     this.applyMaterialFlags();
     this.syncSlicingOnCurrentModel();
 
-    if (preserveCamera && this.hasInitialFrame) {
+    // 当模型从毫米预设切换至 glTF 米制（尺度突变 1000x）时自动重新聚焦相机，同尺度热重载则严格锁定视角
+    const scaleChanged =
+      this.hasInitialFrame &&
+      Math.max(this.mmPerUnit, prevMmPerUnit) /
+        Math.max(Math.min(this.mmPerUnit, prevMmPerUnit), 1e-6) >
+        10;
+
+    if (preserveCamera && this.hasInitialFrame && !scaleChanged) {
       this.activeCamera.position.copy(savedPos);
       this.controls.target.copy(savedTarget);
       this.activeCamera.zoom = savedZoom;
@@ -418,7 +447,7 @@ export class StudioViewport {
   setCameraPreset(preset: CameraPresetKey): void {
     const center = this.currentBox.getCenter(new THREE.Vector3());
     const size = this.currentBox.getSize(new THREE.Vector3());
-    const radius = Math.max(size.length() * 0.5, 10);
+    const radius = Math.max(size.length() * 0.5, 1e-4);
     const fovRad = THREE.MathUtils.degToRad(this.perspCamera.fov);
     const dist = (radius / Math.sin(fovRad / 2)) * 1.18;
 
@@ -432,7 +461,7 @@ export class StudioViewport {
       fit: this.activeCamera.position
         .clone()
         .sub(this.controls.target)
-        .lengthSq() > 1e-4
+        .lengthSq() > 1e-10
         ? this.activeCamera.position.clone().sub(this.controls.target)
         : new THREE.Vector3(0.85, 0.65, 0.92),
     };
@@ -444,9 +473,11 @@ export class StudioViewport {
     if (this.activeCamera instanceof THREE.OrthographicCamera) {
       this.updateOrthoFrustum(radius * 2.3);
       this.activeCamera.zoom = 1;
+      this.activeCamera.near = -radius * 80;
+      this.activeCamera.far = radius * 160;
     } else {
-      this.activeCamera.near = Math.max(radius * 0.002, 0.05);
-      this.activeCamera.far = Math.max(radius * 120, 4000);
+      this.activeCamera.near = Math.max(radius * 0.002, 1e-5);
+      this.activeCamera.far = Math.max(radius * 120, 10);
     }
 
     this.activeCamera.updateProjectionMatrix();
@@ -702,9 +733,16 @@ export class StudioViewport {
           ? matObj.name.trim()
           : "default";
 
+      const rawName =
+        obj.name?.trim() ||
+        (obj.parent && obj.parent !== this.currentModel
+          ? obj.parent.name?.trim()
+          : "") ||
+        `Part_${String(partIdx + 1).padStart(2, "0")}`;
+
       entries.push({
         id: `part-${partIdx}`,
-        name: obj.name?.trim() || `Part_${String(partIdx + 1).padStart(2, "0")}`,
+        name: rawName,
         materialName,
         triCount,
         mesh: obj,
@@ -764,6 +802,77 @@ export class StudioViewport {
     this.slicer.updateContoursFromModel(this.currentModel);
   }
 
+  private detectMmPerUnit(
+    root: THREE.Object3D,
+    box: THREE.Box3,
+    isGltfSource: boolean,
+  ): number {
+    if (!isGltfSource) return 1;
+    const size = box.getSize(new THREE.Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z, 1e-6);
+
+    // 优先核对 Sculta 节点 extras.sculta.size（mm 导出至 glTF 米制时比值为 1000）
+    let scultaDetected: number | null = null;
+    root.traverse((obj) => {
+      if (scultaDetected !== null) return;
+      const sculta = (obj.userData as { sculta?: { size?: unknown } } | undefined)
+        ?.sculta;
+      if (Array.isArray(sculta?.size) && sculta.size.length >= 3) {
+        const sMax = Math.max(
+          Number(sculta.size[0]) || 0,
+          Number(sculta.size[1]) || 0,
+          Number(sculta.size[2]) || 0,
+        );
+        if (sMax > 0) {
+          const ratio = sMax / maxDim;
+          if (ratio > 200) {
+            scultaDetected = 1000;
+          } else if (maxDim < 5) {
+            scultaDetected = 1000;
+          } else {
+            scultaDetected = 1;
+          }
+        }
+      }
+    });
+    if (scultaDetected !== null) return scultaDetected;
+
+    // 通用 glTF 2.0 规范默认单位为米（1 unit = 1000 mm）
+    return maxDim < 5 ? 1000 : 1;
+  }
+
+  private syncLightingAndFloor(box: THREE.Box3): void {
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const radius = Math.max(size.length() * 0.5, 1e-4);
+
+    this.shadowFloor.scale.set(radius * 36, 1, radius * 36);
+    this.shadowFloor.position.set(center.x, box.min.y - radius * 0.0015, center.z);
+
+    this.keyLight.position.set(
+      center.x + radius * 2.1,
+      center.y + radius * 3.1,
+      center.z + radius * 2.2,
+    );
+    this.keyLight.target.position.copy(center);
+    this.keyLight.target.updateMatrixWorld();
+
+    const shadowBound = radius * 2.5;
+    this.keyLight.shadow.camera.left = -shadowBound;
+    this.keyLight.shadow.camera.right = shadowBound;
+    this.keyLight.shadow.camera.top = shadowBound;
+    this.keyLight.shadow.camera.bottom = -shadowBound;
+    this.keyLight.shadow.camera.near = Math.max(radius * 0.1, 1e-4);
+    this.keyLight.shadow.camera.far = radius * 14;
+    this.keyLight.shadow.camera.updateProjectionMatrix();
+
+    this.rimLight.position.set(
+      center.x - radius * 2.4,
+      center.y + radius * 1.4,
+      center.z - radius * 1.9,
+    );
+  }
+
   private rebuildGrid(): void {
     if (this.gridGroup) {
       disposeObject3D(this.gridGroup);
@@ -772,11 +881,14 @@ export class StudioViewport {
     }
 
     const size = this.currentBox.getSize(new THREE.Vector3());
-    const maxSpan = Math.max(size.x, size.z, this.unit === "m" ? 1 : 40);
-    // 自适应工程步长：按 10 的幂次规整到 2.5~4 倍零件尺寸
+    const center = this.currentBox.getCenter(new THREE.Vector3());
+    const maxSpan = Math.max(size.x, size.z, size.y * 0.5, 1e-4);
+    const radius = Math.max(size.length() * 0.5, 1e-4);
+
+    // 全尺度自适应工程步长：按 10 的幂次自动适配 5mm 米制 glTF 到 5m 大型装配体
     const rawExtent = maxSpan * 3.2;
-    const magnitude = Math.pow(10, Math.floor(Math.log10(Math.max(rawExtent, 0.1))));
-    const step = magnitude >= 100 ? 10 : magnitude / 10;
+    const magnitude = Math.pow(10, Math.floor(Math.log10(Math.max(rawExtent, 1e-5))));
+    const step = rawExtent / magnitude >= 4 ? magnitude * 0.2 : magnitude * 0.1;
     const divisions = Math.min(60, Math.max(12, Math.round(rawExtent / step)));
     const gridSize = divisions * step;
 
@@ -785,25 +897,26 @@ export class StudioViewport {
     group.name = "AdaptiveStudioGrid";
     group.visible = this.showGrid;
 
+    const yGrid = this.currentBox.min.y - radius * 0.0012;
     const grid = new THREE.GridHelper(
       gridSize,
       divisions,
       palette.gridMajor,
       palette.gridMinor,
     );
-    grid.position.y = this.currentBox.min.y - 0.04;
+    grid.position.set(center.x, yGrid, center.z);
     group.add(grid);
 
     // 轻量 X/Z 基准坐标轴指示线
     const axisHalf = gridSize * 0.5;
-    const yLevel = this.currentBox.min.y - 0.02;
+    const yLevel = this.currentBox.min.y - radius * 0.0006;
     const xGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(-axisHalf, yLevel, 0),
-      new THREE.Vector3(axisHalf, yLevel, 0),
+      new THREE.Vector3(center.x - axisHalf, yLevel, center.z),
+      new THREE.Vector3(center.x + axisHalf, yLevel, center.z),
     ]);
     const zGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(0, yLevel, -axisHalf),
-      new THREE.Vector3(0, yLevel, axisHalf),
+      new THREE.Vector3(center.x, yLevel, center.z - axisHalf),
+      new THREE.Vector3(center.x, yLevel, center.z + axisHalf),
     ]);
     group.add(
       new THREE.Line(
@@ -844,6 +957,7 @@ export class StudioViewport {
       bboxSize: [size.x, size.y, size.z],
       bboxMin: [this.currentBox.min.x, this.currentBox.min.y, this.currentBox.min.z],
       bboxMax: [this.currentBox.max.x, this.currentBox.max.y, this.currentBox.max.z],
+      mmPerUnit: this.mmPerUnit,
       reloadCount: this.reloadCount,
       lastDisposed,
       gpuGeometries: this.renderer.info.memory.geometries,

@@ -1,0 +1,28 @@
+# Hydraulic Valve Block (Blasted Aluminum + Machined Brass Fittings)
+# Run: npx sculta-play --watch examples/valve-block.sculta
+units("mm")
+
+body = box(88, 52, 40)
+  | bevel("vertical", 5, segs=3)
+  | cut(cyl(11, 50), at=[(-20, 0, 0), (20, 0, 0)])
+  | cut(cyl(3.4, 50), at=[(-36, -18, 0), (-36, 18, 0), (36, -18, 0), (36, 18, 0)])
+  | align_z0(0)
+  | mat("blasted_aluminum", color=(0.79, 0.82, 0.86), metallic=0.82, roughness=0.34)
+
+port_left = pipe(14.5, 9.5, 8.5)
+  | align_z0(40)
+  | move(-20, 0, 0)
+  | mat("machined_brass", color=(0.85, 0.71, 0.39), metallic=0.92, roughness=0.21)
+
+port_right = pipe(14.5, 9.5, 8.5)
+  | align_z0(40)
+  | move(20, 0, 0)
+  | mat("machined_brass", color=(0.85, 0.71, 0.39), metallic=0.92, roughness=0.21)
+
+plug_left = cyl(7.2, 6, segs=6, axis="x")
+  | move(-47, 0, 20)
+  | mat("machined_brass", color=(0.85, 0.71, 0.39), metallic=0.92, roughness=0.21)
+
+plug_right = cyl(7.2, 6, segs=6, axis="x")
+  | move(47, 0, 20)
+  | mat("machined_brass", color=(0.85, 0.71, 0.39), metallic=0.92, roughness=0.21)

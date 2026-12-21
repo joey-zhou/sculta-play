@@ -1,6 +1,6 @@
 {
   "name": "sculta-play",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "60fps PBR WebGL2 live 3D playground, interactive cross-section slicer, and --watch hot-reload previewer for wrong-nebula/sculta",
   "type": "module",
   "license": "MIT",

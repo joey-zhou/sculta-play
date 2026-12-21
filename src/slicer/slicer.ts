@@ -73,7 +73,7 @@ export function computeAxisPlaneSpec(
   const minVal = bounds.min[idx];
   const maxVal = bounds.max[idx];
   const span = Math.max(0, maxVal - minVal);
-  const margin = Math.max(span * 0.008, 0.02);
+  const margin = Math.max(span * 0.008, 1e-5);
   const clamped = clampRatio(state.ratio);
   const start = minVal - margin;
   const end = maxVal + margin;
@@ -352,9 +352,13 @@ export class SectionSlicer {
     const cx = (this.bounds.min[0] + this.bounds.max[0]) / 2;
     const cy = (this.bounds.min[1] + this.bounds.max[1]) / 2;
     const cz = (this.bounds.min[2] + this.bounds.max[2]) / 2;
-    const sx = Math.max(this.bounds.max[0] - this.bounds.min[0], 1) * 1.18;
-    const sy = Math.max(this.bounds.max[1] - this.bounds.min[1], 1) * 1.18;
-    const sz = Math.max(this.bounds.max[2] - this.bounds.min[2], 1) * 1.18;
+    const rawX = Math.max(this.bounds.max[0] - this.bounds.min[0], 0);
+    const rawY = Math.max(this.bounds.max[1] - this.bounds.min[1], 0);
+    const rawZ = Math.max(this.bounds.max[2] - this.bounds.min[2], 0);
+    const maxExtent = Math.max(rawX, rawY, rawZ, 1e-4);
+    const sx = Math.max(rawX, maxExtent * 0.15) * 1.18;
+    const sy = Math.max(rawY, maxExtent * 0.15) * 1.18;
+    const sz = Math.max(rawZ, maxExtent * 0.15) * 1.18;
 
     for (const axis of AXES) {
       const spec = computeAxisPlaneSpec(axis, this.state[axis], this.bounds);

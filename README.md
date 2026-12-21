@@ -74,13 +74,19 @@ See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) for the local WebSocket proto
 ## Quick Start
 
 ```bash
-# 1. Make sure you have Sculta installed locally (optional for Gallery / .glb drop mode)
+# 1. Install Sculta CLI locally (native binary or npm `sculta-3d`, optional for Gallery / .glb drop mode)
+npm i -g sculta-3d   # or install the native Rust binary from wrong-nebula/sculta
 sculta --version
 
-# 2. Launch the live hot-reload viewport against a Sculta script
+# 2. Launch live hot-reload against any of the 4 verified example scripts
 npx sculta-play --watch examples/flange.sculta
+# Also included (all verified watertight against sculta v0.4.7):
+#   examples/heatsink.sculta | examples/bearing-housing.sculta | examples/valve-block.sculta
 
-# 3. Local development & verification
+# 3. Or start the standalone local gallery without installing Sculta
+npx sculta-play
+
+# 4. Local development & verification
 git clone https://github.com/joey-zhou/sculta-play.git
 cd sculta-play
 pnpm install

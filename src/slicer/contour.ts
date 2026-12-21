@@ -3,14 +3,11 @@ import * as THREE from "three";
 export interface SectionContourResult {
   positions: Float32Array;
   segmentCount: number;
-  /** 切面二维跨度 [spanU, spanV]（单位与模型一致，默认 mm） */
+  /** 切面二维跨度 [spanU, spanV]（模型局部坐标单位） */
   span2d: [number, number] | null;
 }
 
-const PLANE_EPS = 1e-5;
-const DEDUP_EPS_SQ = 1e-8;
-
-// 求取模型所有三角面与裁剪平面的精确交线段，用于高亮剖面边缘（孔位、薄壁、阶梯腔）
+// 求取模型所有三角面与裁剪平面的精确交线段（全尺度无关，同时适配 glTF 米制与毫米制模型）
 export function extractSectionContours(
   root: THREE.Object3D,
   plane: THREE.Plane,
@@ -18,12 +15,19 @@ export function extractSectionContours(
 ): SectionContourResult {
   root.updateMatrixWorld(true);
 
+  const modelBox = new THREE.Box3().setFromObject(root);
+  const diag = modelBox.isEmpty()
+    ? 1
+    : Math.max(modelBox.getSize(new THREE.Vector3()).length(), 1e-4);
+  const planeEps = Math.max(diag * 1e-6, 1e-7);
+  const dedupEpsSq = Math.max((diag * 1e-5) ** 2, 1e-12);
+  const normalOffset = Math.max(diag * 0.00045, 1e-6);
+
   const nx = plane.normal.x;
   const ny = plane.normal.y;
   const nz = plane.normal.z;
   const c = plane.constant;
 
-  // 判断平面主法向轴，用于计算切面二维跨度
   const ax = Math.abs(nx);
   const ay = Math.abs(ny);
   const az = Math.abs(nz);
@@ -63,7 +67,7 @@ export function extractSectionContours(
       const dx = px - ptsX[i]!;
       const dy = py - ptsY[i]!;
       const dz = pz - ptsZ[i]!;
-      if (dx * dx + dy * dy + dz * dz <= DEDUP_EPS_SQ) {
+      if (dx * dx + dy * dy + dz * dz <= dedupEpsSq) {
         return count;
       }
     }
@@ -87,8 +91,8 @@ export function extractSectionContours(
     bz0: number,
     db: number,
   ): number => {
-    const aOn = Math.abs(da) <= PLANE_EPS;
-    const bOn = Math.abs(db) <= PLANE_EPS;
+    const aOn = Math.abs(da) <= planeEps;
+    const bOn = Math.abs(db) <= planeEps;
     if (aOn) count = pushUniquePoint(count, ax0, ay0, az0);
     if (bOn) count = pushUniquePoint(count, bx0, by0, bz0);
     if (aOn || bOn) return count;
@@ -131,8 +135,8 @@ export function extractSectionContours(
       const d2 = nx * v2.x + ny * v2.y + nz * v2.z + c;
 
       if (
-        (d0 > PLANE_EPS && d1 > PLANE_EPS && d2 > PLANE_EPS) ||
-        (d0 < -PLANE_EPS && d1 < -PLANE_EPS && d2 < -PLANE_EPS)
+        (d0 > planeEps && d1 > planeEps && d2 > planeEps) ||
+        (d0 < -planeEps && d1 < -planeEps && d2 < -planeEps)
       ) {
         continue;
       }
@@ -143,10 +147,9 @@ export function extractSectionContours(
       count = intersectEdge(count, v2.x, v2.y, v2.z, d2, v0.x, v0.y, v0.z, d0);
 
       if (count >= 2) {
-        // 沿保留侧法向极微小抬升，避免交线与剖切网格表面发生 Z-fighting
-        const offX = nx * 0.04;
-        const offY = ny * 0.04;
-        const offZ = nz * 0.04;
+        const offX = nx * normalOffset;
+        const offY = ny * normalOffset;
+        const offZ = nz * normalOffset;
         const xA = ptsX[0]! + offX;
         const yA = ptsY[0]! + offY;
         const zA = ptsZ[0]! + offZ;

@@ -3,6 +3,8 @@ import * as THREE from "three";
 export interface BlueprintOptions {
   label: string;
   unit?: "mm" | "m";
+  /** 1 个场景单位对应的毫米数（glTF 米制为 1000，内置预设为 1） */
+  scaleToMm?: number;
   triCount?: number;
   edgeAngleDeg?: number;
 }
@@ -203,10 +205,12 @@ export function generateOrthographicBlueprintSvg(
   options: BlueprintOptions,
 ): string {
   const unit = options.unit ?? "mm";
+  const scaleToMm = options.scaleToMm ?? 1;
   const box = new THREE.Box3().setFromObject(root);
   const size = box.isEmpty()
     ? new THREE.Vector3(100, 50, 50)
     : box.getSize(new THREE.Vector3());
+  const sizeMm = size.clone().multiplyScalar(scaleToMm);
 
   const segments = collectHardEdgeSegments(root, options.edgeAngleDeg ?? 24);
 
@@ -252,31 +256,31 @@ export function generateOrthographicBlueprintSvg(
       topProj.screenMinX,
       topProj.screenMaxX,
       topProj.screenMaxY + 18,
-      fmtDim(size.x, unit),
+      fmtDim(sizeMm.x, unit),
     ),
     renderVerticalDim(
       topProj.screenMaxX + 18,
       topProj.screenMinY,
       topProj.screenMaxY,
-      fmtDim(size.z, unit),
+      fmtDim(sizeMm.z, unit),
     ),
     renderHorizontalDim(
       frontProj.screenMinX,
       frontProj.screenMaxX,
       frontProj.screenMaxY + 18,
-      fmtDim(size.x, unit),
+      fmtDim(sizeMm.x, unit),
     ),
     renderVerticalDim(
       frontProj.screenMaxX + 18,
       frontProj.screenMinY,
       frontProj.screenMaxY,
-      fmtDim(size.y, unit),
+      fmtDim(sizeMm.y, unit),
     ),
     renderHorizontalDim(
       rightProj.screenMinX,
       rightProj.screenMaxX,
       rightProj.screenMaxY + 18,
-      fmtDim(size.z, unit),
+      fmtDim(sizeMm.z, unit),
     ),
   ].join("");
 
@@ -325,7 +329,7 @@ export function generateOrthographicBlueprintSvg(
   <g transform="translate(26, 580)">
     <rect class="bp-title-box" width="868" height="38" rx="4"/>
     <text class="bp-title-main" x="14" y="23">${escapeXml(options.label)}</text>
-    <text class="bp-title-sub" x="340" y="23">SIZE: ${escapeXml(fmtDim(size.x, unit))} × ${escapeXml(fmtDim(size.y, unit))} × ${escapeXml(fmtDim(size.z, unit))}</text>
+    <text class="bp-title-sub" x="340" y="23">SIZE: ${escapeXml(fmtDim(sizeMm.x, unit))} × ${escapeXml(fmtDim(sizeMm.y, unit))} × ${escapeXml(fmtDim(sizeMm.z, unit))}</text>
     <text class="bp-title-sub" x="660" y="23">${escapeXml(triLabel)}</text>
     <text class="bp-title-sub" x="765" y="23">ORTHO · 1:1</text>
   </g>

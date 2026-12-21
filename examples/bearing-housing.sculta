@@ -1,0 +1,21 @@
+# Stepped Bearing Housing (Satin Titanium + Hardened Inner Race)
+# Run: npx sculta-play --watch examples/bearing-housing.sculta
+units("mm")
+
+foot = box(76, 76, 10)
+  | bevel("vertical", 10, segs=4)
+  | cut(cyl(20, 18))
+  | cut(cyl(4.2, 18), at=[(-26, -26, 0), (-26, 26, 0), (26, -26, 0), (26, 26, 0)])
+  | align_z0(0)
+  | mat("satin_titanium", color=(0.70, 0.73, 0.77), metallic=0.88, roughness=0.28)
+
+housing = revolve([
+    (20, 10), (30, 10), (30, 18), (27.5, 20), (27.5, 28),
+    (29.5, 29), (29.5, 34), (27, 36), (27, 45), (25, 47),
+    (17, 47), (17, 36), (15, 34), (15, 24), (20, 22)
+  ], segs=48)
+  | mat("satin_titanium", color=(0.70, 0.73, 0.77), metallic=0.88, roughness=0.28)
+
+inner_race = pipe(16.8, 12.2, 9.5)
+  | align_z0(36.2)
+  | mat("bearing_steel", color=(0.88, 0.91, 0.95), metallic=0.96, roughness=0.14)

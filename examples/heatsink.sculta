@@ -1,0 +1,22 @@
+# Anodized Aluminum Finned Heatsink with Hollow Copper Core
+# Run: npx sculta-play --watch examples/heatsink.sculta
+units("mm")
+
+_base = box(84, 84, 8)
+  | bevel("vertical", 5, segs=3)
+  | align_z0(0)
+
+_fins = [box(80, 2.2, 22) | move(0, -35 + i * 7, 18.5) for i in range(11)]
+  | cut(cyl(15.8, 30) | move(0, 0, 18.5))
+
+heatsink_body = _base
+  | add(_fins)
+  | cut(cyl(14.8, 40, segs=48))
+  | cut(cyl(3.2, 20), at=[(-34, -34, 0), (-34, 34, 0), (34, -34, 0), (34, 34, 0)])
+  | mat("anodized_aluminum", color=(0.24, 0.29, 0.36), metallic=0.86, roughness=0.30)
+
+copper_core = revolve([
+    (9.5, 0), (14.5, 0), (14.5, 8), (13.4, 29),
+    (11.8, 31), (9.5, 31), (9.5, 18), (7.5, 15), (7.5, 4)
+  ], segs=48)
+  | mat("machined_copper", color=(0.84, 0.52, 0.36), metallic=0.94, roughness=0.20)

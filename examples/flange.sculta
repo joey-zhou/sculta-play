@@ -1,9 +1,23 @@
-// Parametric mounting flange for sculta-play --watch verification.
-// Edit bore_radius or bolt_radius and save to verify <50ms hot-reload.
+# Parametric CNC Mounting Flange (Sculta-Pipe)
+# Run: npx sculta-play --watch examples/flange.sculta
+# Edit bore_r, bolt_r, or boss_h and save for <50ms hot-reload.
 units("mm")
 
-flange = box(96, 64, 14)
+bore_r = 18
+bolt_r = 4.8
+boss_h = 12
+
+plate = box(96, 64, 14)
   | bevel("vertical", 8, segs=4)
-  | mat("brushed_steel", color=(0.72, 0.76, 0.82), metallic=0.92, roughness=0.24)
-  | cut(cyl(18, 20))
-  | cut(cyl(4.5, 20), at=[(-34, -20, 0), (-34, 20, 0), (34, -20, 0), (34, 20, 0)])
+  | cut(cyl(bore_r, 24))
+  | cut(cyl(bolt_r, 24), at=[(-34, -20, 0), (-34, 20, 0), (34, -20, 0), (34, 20, 0)])
+  | align_z0(0)
+  | mat("brushed_steel", color=(0.76, 0.80, 0.85), metallic=0.92, roughness=0.24)
+
+boss = pipe(bore_r + 8, bore_r, boss_h)
+  | on(plate)
+  | mat("brushed_steel", color=(0.76, 0.80, 0.85), metallic=0.92, roughness=0.24)
+
+collar = pipe(bore_r + 4.5, bore_r - 2, 4.5)
+  | on(boss)
+  | mat("oxide_collar", color=(0.23, 0.28, 0.34), metallic=0.85, roughness=0.34)

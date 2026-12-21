@@ -118,10 +118,11 @@ function fmtNum(n: number): string {
   return clean.toFixed(4).replace(/\.?0+$/, "");
 }
 
-// 将 Three.js 场景导出为 3D 打印标准 .3mf（Y-up 自动转为 3D 打印 Z-up 且底面贴齐 Z=0）
+// 将 Three.js 场景导出为 3D 打印标准 .3mf（支持米制 glTF 自动缩放为毫米、Y-up 转 Z-up 且底面贴齐 Z=0）
 export function exportObjectTo3mf(
   root: THREE.Object3D,
   partName = "sculta-part",
+  scaleToMm = 1,
 ): Uint8Array {
   root.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(root);
@@ -143,9 +144,9 @@ export function exportObjectTo3mf(
 
     for (let i = 0; i < pos.count; i++) {
       v.fromBufferAttribute(pos, i).applyMatrix4(worldMat);
-      // 坐标映射：Three.js (x, y, z) -> 3MF 打印床 Z-up (x, -z, y - floorY)
+      // 坐标映射：Three.js (x, y, z) -> 3MF 打印床 Z-up (x, -z, y - floorY)，按 scaleToMm 转为真实毫米
       vertexXml.push(
-        `<vertex x="${fmtNum(v.x)}" y="${fmtNum(-v.z)}" z="${fmtNum(v.y - floorY)}"/>`,
+        `<vertex x="${fmtNum(v.x * scaleToMm)}" y="${fmtNum(-v.z * scaleToMm)}" z="${fmtNum((v.y - floorY) * scaleToMm)}"/>`,
       );
     }
 

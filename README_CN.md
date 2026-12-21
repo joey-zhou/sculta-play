@@ -74,13 +74,19 @@ flowchart LR
 ## 快速开始
 
 ```bash
-# 1. 确认本机已安装 sculta CLI（纯展厅 / 拖放 .glb 预览无需安装）
+# 1. 本地安装 Sculta CLI（原生二进制或 npm `sculta-3d`；纯展厅 / 拖放 .glb 预览无需安装）
+npm i -g sculta-3d   # 或从 wrong-nebula/sculta 安装原生 Rust 二进制
 sculta --version
 
-# 2. 启动实时热重载 3D 预览
+# 2. 对内置的 4 个实测水密示例脚本启动实时热重载 3D 预览
 npx sculta-play --watch examples/flange.sculta
+# 同目录还内置（均已通过 sculta v0.4.7 水密校验）：
+#   examples/heatsink.sculta | examples/bearing-housing.sculta | examples/valve-block.sculta
 
-# 3. 本地开发与验证
+# 3. 也可零依赖直接启动纯展厅与 .glb 拖放模式
+npx sculta-play
+
+# 4. 本地开发与验证
 git clone https://github.com/joey-zhou/sculta-play.git
 cd sculta-play
 pnpm install

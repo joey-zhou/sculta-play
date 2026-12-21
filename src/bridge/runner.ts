@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -21,7 +22,6 @@ export interface RunnerOptions {
   scultaArgsPrefix?: readonly string[];
   timeoutMs?: number;
   drawBlueprint?: boolean;
-  runInspectLint?: boolean;
   cacheDir?: string;
 }
 
@@ -54,9 +54,120 @@ export type ExportResult =
   | { ok: true; data: Buffer; evalMs: number }
   | { ok: false; summary: string; exitCode: number | null; timedOut: boolean };
 
-// 解析 sculta / Rust 风格错误中的行列号与说明，供前端红色错误浮条定位
+export interface ResolvedExecutable {
+  command: string;
+  argsPrefix: string[];
+}
+
+// 从 Windows npm/pnpm .cmd shim 安全提取其包装的 .mjs/.js 入口路径，全程保持 shell: false 零注入风险
+export function extractNodeScriptFromCmdShim(
+  shimContent: string,
+  shimDir: string,
+): string | null {
+  const patterns = [
+    /"%dp0%\\([^"\r\n]+\.(?:mjs|cjs|js))"/i,
+    /"%~dp0\\([^"\r\n]+\.(?:mjs|cjs|js))"/i,
+    /"%_prog%"\s+"([^"\r\n]+\.(?:mjs|cjs|js))"/i,
+  ];
+  for (const re of patterns) {
+    const match = re.exec(shimContent);
+    if (!match?.[1]) continue;
+    const rel = match[1].replace(/\\/g, path.sep);
+    const candidate = path.isAbsolute(rel) ? rel : path.resolve(shimDir, rel);
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function findOnPathWin32(commandName: string): string | null {
+  const pathEnv = process.env.PATH ?? process.env.Path ?? "";
+  const dirs = pathEnv.split(path.delimiter).filter((d) => d.length > 0);
+  const hasExt = path.extname(commandName).length > 0;
+  const exts = hasExt ? [""] : [".exe", ".cmd", ".bat", ".mjs", ".js"];
+
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, `${commandName}${ext}`);
+      if (existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+// 安全解析可执行文件：支持原生 sculta 二进制、.mjs/.js 入口与 Windows 全局 npm sculta.cmd shim
+export function resolveScultaExecutable(
+  bin: string,
+  prefix: readonly string[] = [],
+): ResolvedExecutable {
+  const ext = path.extname(bin).toLowerCase();
+  if (ext === ".mjs" || ext === ".cjs" || ext === ".js") {
+    return {
+      command: process.execPath,
+      argsPrefix: [bin, ...prefix],
+    };
+  }
+
+  if (process.platform !== "win32") {
+    return { command: bin, argsPrefix: [...prefix] };
+  }
+
+  if (ext === ".exe" || ext === ".com") {
+    return { command: bin, argsPrefix: [...prefix] };
+  }
+
+  const looksLikePath = bin.includes("\\") || bin.includes("/");
+  let resolvedPath: string | null = null;
+  if (looksLikePath) {
+    if (existsSync(bin)) {
+      resolvedPath = bin;
+    }
+  } else {
+    resolvedPath = findOnPathWin32(bin);
+    // 默认命令名 "sculta" 未命中时兼容检查同源 "sculta-3d"
+    if (!resolvedPath && bin === "sculta") {
+      resolvedPath = findOnPathWin32("sculta-3d");
+    }
+  }
+
+  if (!resolvedPath) {
+    return { command: bin, argsPrefix: [...prefix] };
+  }
+
+  const resolvedExt = path.extname(resolvedPath).toLowerCase();
+  if (resolvedExt === ".mjs" || resolvedExt === ".cjs" || resolvedExt === ".js") {
+    return {
+      command: process.execPath,
+      argsPrefix: [resolvedPath, ...prefix],
+    };
+  }
+  if (resolvedExt === ".cmd" || resolvedExt === ".bat") {
+    try {
+      const content = readFileSync(resolvedPath, "utf8");
+      const targetScript = extractNodeScriptFromCmdShim(
+        content,
+        path.dirname(resolvedPath),
+      );
+      if (targetScript) {
+        return {
+          command: process.execPath,
+          argsPrefix: [targetScript, ...prefix],
+        };
+      }
+    } catch {
+      // ignore read failure and fall through
+    }
+  }
+
+  return { command: resolvedPath, argsPrefix: [...prefix] };
+}
+
+// 解析 sculta --json 错误与 Rust/CLI 风格 stderr 中的行列号，供前端红色错误浮条定位
 export function parseScultaDiagnostics(
-  stderr: string,
+  rawOutput: string,
   exitCode: number | null,
   timedOut = false,
 ): { summary: string; diagnostics: DiagnosticIssue[] } {
@@ -76,7 +187,21 @@ export function parseScultaDiagnostics(
     };
   }
 
-  const lines = stderr
+  // 优先解析 sculta --json 的 {"ok":false,"error":"line 1: ..."} 输出
+  let normalizedText = rawOutput;
+  const trimmed = rawOutput.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as { ok?: unknown; error?: unknown };
+      if (parsed.ok === false && typeof parsed.error === "string") {
+        normalizedText = parsed.error;
+      }
+    } catch {
+      // 非单对象 JSON，继续走文本行解析
+    }
+  }
+
+  const lines = normalizedText
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
@@ -95,7 +220,6 @@ export function parseScultaDiagnostics(
   for (let i = 0; i < lines.length; i++) {
     const lineText = lines[i]!;
 
-    // 匹配 "--> file.sculta:12:5" 或 "file.sculta:12:5: unexpected token"
     const arrowMatch = /^-->\s+[^:\r\n]+:(\d+)(?::(\d+))?$/.exec(lineText);
     if (arrowMatch) {
       const prev = i > 0 ? lines[i - 1]! : "Evaluation error";
@@ -140,11 +264,10 @@ export function parseScultaDiagnostics(
       continue;
     }
 
-    const prefixedError = /^(error|warning)(?:\[([^\]]+)\])?:\s*(.+)$/i.exec(
+    const prefixedError = /^(error|warning|err)(?:\[([^\]]+)\])?:\s*(.+)$/i.exec(
       lineText,
     );
     if (prefixedError) {
-      // 如果下一行是 "--> file:line:col"，交给下一轮合并行列信息
       const next = lines[i + 1];
       if (next && /^-->\s+/.test(next)) continue;
       pushIssue({
@@ -198,11 +321,23 @@ function normalizeLintToken(raw: string): LintStatus {
   if (upper === "WATER_TIGHT" || upper === "WATERTIGHT" || upper === "WT_OK") {
     return "WATER-TIGHT";
   }
-  if (upper === "INTERSECTING" || upper === "OVERLAP") return "INTERSECTING";
+  if (
+    upper === "INTERSECTING" ||
+    upper === "OVERLAP" ||
+    upper === "PART_INTERSECTION"
+  ) {
+    return "INTERSECTING";
+  }
   if (upper === "NEAR_GAP" || upper === "NEARGAP") return "NEAR_GAP";
-  if (upper === "CONTACT") return "CONTACT";
+  if (upper === "CONTACT" || upper === "FLUSHCONTACT" || upper === "FLUSH_CONTACT") {
+    return "CONTACT";
+  }
   if (upper === "DISJOINT") return "DISJOINT";
-  if (upper === "NON_MANIFOLD" || upper === "NONMANIFOLD" || upper === "OPEN_SHELL") {
+  if (
+    upper === "NON_MANIFOLD" ||
+    upper === "NONMANIFOLD" ||
+    upper === "OPEN_SHELL"
+  ) {
     return "NON_MANIFOLD";
   }
   return "UNKNOWN";
@@ -215,7 +350,55 @@ function severityForStatus(status: LintStatus): LintFinding["severity"] {
   return "ok";
 }
 
-// 兼容解析 sculta inspect --lint 的 JSON 输出或结构化文本输出
+function parsePartPair(raw: unknown): [string, string] | undefined {
+  if (Array.isArray(raw) && raw.length >= 2) {
+    return [String(raw[0]), String(raw[1])];
+  }
+  if (typeof raw === "string") {
+    const m = /([a-zA-Z0-9_.-]+)\s*(?:<->|↔|--|vs)\s*([a-zA-Z0-9_.-]+)/.exec(raw);
+    if (m?.[1] && m[2]) return [m[1], m[2]];
+  }
+  return undefined;
+}
+
+interface ScultaJsonEvalMeta {
+  elapsedMs: number | null;
+  triCount: number | null;
+}
+
+function extractScultaJsonMeta(stdout: string): ScultaJsonEvalMeta {
+  const trimmed = stdout.trim();
+  if (!trimmed.startsWith("{")) return { elapsedMs: null, triCount: null };
+  try {
+    const doc = JSON.parse(trimmed) as {
+      ok?: unknown;
+      elapsed_ms?: unknown;
+      parts?: Record<string, { tris?: unknown }>;
+    };
+    if (doc.ok !== true) return { elapsedMs: null, triCount: null };
+    const elapsedMs =
+      typeof doc.elapsed_ms === "number" && Number.isFinite(doc.elapsed_ms)
+        ? Math.round(doc.elapsed_ms * 10) / 10
+        : null;
+    let triCount: number | null = null;
+    if (doc.parts && typeof doc.parts === "object") {
+      let sum = 0;
+      let sawAny = false;
+      for (const part of Object.values(doc.parts)) {
+        if (typeof part?.tris === "number" && Number.isFinite(part.tris)) {
+          sum += part.tris;
+          sawAny = true;
+        }
+      }
+      if (sawAny) triCount = sum;
+    }
+    return { elapsedMs, triCount };
+  } catch {
+    return { elapsedMs: null, triCount: null };
+  }
+}
+
+// 兼容解析 sculta v0.4+ --json --critique 嵌套 JSON 结构、扁平 JSON 与纯文本输出
 export function parseScultaLint(
   stdout: string,
   stderr = "",
@@ -223,14 +406,35 @@ export function parseScultaLint(
 ): LintReport {
   const findings: LintFinding[] = [];
   let watertight = fallbackWatertight;
+  let cleanFlag: boolean | null = null;
+  let parsedJson = false;
 
   const trimmed = stdout.trim();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     try {
       const parsed = JSON.parse(trimmed) as Record<string, unknown> | unknown[];
-      const obj = Array.isArray(parsed) ? { findings: parsed } : parsed;
-      if (typeof obj.watertight === "boolean") {
-        watertight = obj.watertight;
+      parsedJson = true;
+      const root = Array.isArray(parsed) ? { findings: parsed } : parsed;
+
+      // 1. 检查 sculta eval --json 的 parts 字典水密状态
+      if (root.parts && typeof root.parts === "object" && !Array.isArray(root.parts)) {
+        for (const [partName, info] of Object.entries(
+          root.parts as Record<string, Record<string, unknown>>,
+        )) {
+          if (info && info.watertight === false) {
+            watertight = false;
+            findings.push({
+              status: "NON_MANIFOLD",
+              severity: "error",
+              code: "NON_MANIFOLD",
+              message: `Part "${partName}" is not watertight (non-manifold edges: ${String(info.non_manifold_edges ?? "?")}).`,
+            });
+          }
+        }
+      }
+
+      if (typeof root.watertight === "boolean") {
+        watertight = root.watertight;
         if (!watertight) {
           findings.push({
             status: "NON_MANIFOLD",
@@ -240,48 +444,129 @@ export function parseScultaLint(
           });
         }
       }
-      const list = Array.isArray(obj.findings)
-        ? obj.findings
-        : Array.isArray(obj.lints)
-          ? obj.lints
-          : Array.isArray(obj.issues)
-            ? obj.issues
-            : Array.isArray(obj.relations)
-              ? obj.relations
-              : [];
-      for (const item of list) {
+
+      // 2. 支持真实 sculta --critique --json 嵌套 lint 对象与扁平顶层 findings
+      const lintNode =
+        root.lint && typeof root.lint === "object" && !Array.isArray(root.lint)
+          ? (root.lint as Record<string, unknown>)
+          : root;
+
+      if (typeof lintNode.clean === "boolean") {
+        cleanFlag = lintNode.clean;
+      }
+
+      const rawFindings = Array.isArray(lintNode.findings)
+        ? lintNode.findings
+        : Array.isArray(lintNode.lints)
+          ? lintNode.lints
+          : Array.isArray(lintNode.issues)
+            ? lintNode.issues
+            : [];
+
+      const seenFindingKeys = new Set<string>();
+      for (const item of rawFindings) {
         if (!item || typeof item !== "object") continue;
         const rec = item as Record<string, unknown>;
-        const rawKind = String(rec.status ?? rec.kind ?? rec.type ?? rec.code ?? "");
-        const status = normalizeLintToken(rawKind);
-        if (status === "UNKNOWN") continue;
+        const rawCode = String(rec.status ?? rec.kind ?? rec.type ?? rec.code ?? "");
+        const status = normalizeLintToken(rawCode);
         const message =
           typeof rec.message === "string" && rec.message.trim().length > 0
             ? rec.message.trim()
-            : `${status} detected`;
+            : `${rawCode || "LINT"} detected`;
+        const effectiveStatus: LintStatus =
+          status !== "UNKNOWN"
+            ? status
+            : String(rec.severity ?? "").toLowerCase() === "error"
+              ? "INTERSECTING"
+              : "NEAR_GAP";
+        const finding: LintFinding = {
+          status: effectiveStatus,
+          severity: severityForStatus(effectiveStatus),
+          code: rawCode.trim() || effectiveStatus,
+          message,
+        };
+        const pair =
+          parsePartPair(rec.parts) ??
+          parsePartPair(rec.part) ??
+          (typeof rec.a === "string" && typeof rec.b === "string"
+            ? [rec.a, rec.b]
+            : undefined);
+        if (pair) finding.parts = pair;
+        const mmVal =
+          rec.distance_mm ??
+          rec.gap_mm ??
+          rec.min_distance ??
+          rec.valueMm ??
+          rec.clearance_mm;
+        if (typeof mmVal === "number" && Number.isFinite(mmVal)) {
+          finding.valueMm = mmVal;
+        }
+        const key = `${finding.status}:${finding.parts?.join(",") ?? ""}:${finding.message}`;
+        seenFindingKeys.add(key);
+        findings.push(finding);
+      }
+
+      // 3. 解析 sculta lint.contacts（FlushContact / Intersecting / NearGap / Disjoint）
+      const rawContacts = Array.isArray(lintNode.contacts)
+        ? lintNode.contacts
+        : Array.isArray(lintNode.relations)
+          ? lintNode.relations
+          : [];
+      for (const item of rawContacts) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        const status = normalizeLintToken(String(rec.kind ?? rec.status ?? ""));
+        if (status === "UNKNOWN") continue;
+        const pair =
+          typeof rec.a === "string" && typeof rec.b === "string"
+            ? ([rec.a, rec.b] as [string, string])
+            : parsePartPair(rec.parts);
+        // 若 findings 已包含同对零件的干涉/间隙告警，避免重复条目
+        const alreadyReported =
+          pair &&
+          findings.some(
+            (f) =>
+              f.status === status &&
+              f.parts &&
+              f.parts[0] === pair[0] &&
+              f.parts[1] === pair[1],
+          );
+        if (alreadyReported) continue;
+
+        const minDist =
+          typeof rec.min_distance === "number" && Number.isFinite(rec.min_distance)
+            ? rec.min_distance
+            : undefined;
+        const labelPair = pair ? `${pair[0]} ↔ ${pair[1]}` : "Assembly parts";
+        const message =
+          status === "CONTACT"
+            ? `${labelPair}: flush mating contact.`
+            : status === "INTERSECTING"
+              ? `${labelPair}: volumetric intersection detected.`
+              : status === "NEAR_GAP"
+                ? `${labelPair}: narrow clearance gap detected.`
+                : `${labelPair}: ${status.toLowerCase()}.`;
+
         const finding: LintFinding = {
           status,
           severity: severityForStatus(status),
           code: status,
           message,
+          ...(pair ? { parts: pair } : {}),
+          ...(minDist !== undefined && minDist > 0 ? { valueMm: minDist } : {}),
         };
-        if (Array.isArray(rec.parts) && rec.parts.length >= 2) {
-          finding.parts = [String(rec.parts[0]), String(rec.parts[1])];
-        } else if (typeof rec.a === "string" && typeof rec.b === "string") {
-          finding.parts = [rec.a, rec.b];
+        const key = `${finding.status}:${finding.parts?.join(",") ?? ""}:${finding.message}`;
+        if (!seenFindingKeys.has(key)) {
+          seenFindingKeys.add(key);
+          findings.push(finding);
         }
-        const mmVal = rec.distance_mm ?? rec.gap_mm ?? rec.valueMm ?? rec.clearance_mm;
-        if (typeof mmVal === "number" && Number.isFinite(mmVal)) {
-          finding.valueMm = mmVal;
-        }
-        findings.push(finding);
       }
     } catch {
       // 非合法 JSON，降级走文本行解析
     }
   }
 
-  if (findings.length === 0) {
+  if (!parsedJson && findings.length === 0) {
     const combined = `${stdout}\n${stderr}`;
     const lines = combined
       .split(/\r?\n/)
@@ -311,12 +596,8 @@ export function parseScultaLint(
         code: status,
         message: line,
       };
-      const pairMatch = /([a-zA-Z0-9_.-]+)\s*(?:<->|↔|--|vs)\s*([a-zA-Z0-9_.-]+)/.exec(
-        line,
-      );
-      if (pairMatch) {
-        finding.parts = [pairMatch[1]!, pairMatch[2]!];
-      }
+      const pair = parsePartPair(line);
+      if (pair) finding.parts = pair;
       const distMatch = /([0-9]+(?:\.[0-9]+)?)\s*mm\b/i.exec(line);
       if (distMatch) {
         finding.valueMm = Number(distMatch[1]);
@@ -336,9 +617,10 @@ export function parseScultaLint(
     });
   }
 
-  // 顶栏主徽章按最严重问题优先展示
+  // 顶栏主徽章按最严重问题优先；clean=true 且仅有良性 FlushContact 时保持绿色 WATER-TIGHT
   let topStatus: LintStatus = watertight ? "WATER-TIGHT" : "NON_MANIFOLD";
   for (const f of findings) {
+    if (cleanFlag === true && f.status === "CONTACT") continue;
     if (LINT_PRIORITY[f.status] > LINT_PRIORITY[topStatus]) {
       topStatus = f.status;
     }
@@ -354,7 +636,7 @@ export function parseScultaLint(
 export function detectLintStatus(stdout: string, stderr: string): LintStatus {
   const combined = `${stdout}\n${stderr}`;
   if (/\bNON[-_ ]?MANIFOLD\b|\bWT=fail\b/i.test(combined)) return "NON_MANIFOLD";
-  if (/\bINTERSECTING\b/i.test(combined)) return "INTERSECTING";
+  if (/\bINTERSECTING\b|\bPART_INTERSECTION\b/i.test(combined)) return "INTERSECTING";
   if (/\bNEAR_GAP\b/i.test(combined)) return "NEAR_GAP";
   if (/\bDISJOINT\b/i.test(combined)) return "DISJOINT";
   if (/\bCONTACT\b/i.test(combined)) return "CONTACT";
@@ -378,38 +660,48 @@ export class ScultaRunner {
     const drawBlueprint = this.options.drawBlueprint ?? true;
     const timeoutMs = this.options.timeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS;
 
+    const resolved = resolveScultaExecutable(
+      this.options.scultaBin,
+      this.options.scultaArgsPrefix ?? [],
+    );
+
+    // 对齐真实 sculta v0.4+ 单次求值命令：同步产出多零件装配体 GLB + 三视图 SVG + JSON Critique 诊断
     const args: string[] = [
-      ...(this.options.scultaArgsPrefix ?? []),
+      ...resolved.argsPrefix,
       "eval",
+      "--scene",
       "--strict",
+      "--critique",
+      "--json",
       "--out",
       glbPath,
     ];
     if (drawBlueprint) {
       args.push("--draw", svgPath);
     }
+    args.push("-");
 
     const startedAt = performance.now();
 
     try {
       const execResult = await this.spawnIsolated(
-        this.options.scultaBin,
+        resolved.command,
         args,
         scriptSource,
         timeoutMs,
         cwd,
       );
-      const evalMs = Math.round((performance.now() - startedAt) * 10) / 10;
+      const wallEvalMs = Math.round((performance.now() - startedAt) * 10) / 10;
 
       if (execResult.spawnError) {
         const isNotFound =
           (execResult.spawnError as NodeJS.ErrnoException).code === "ENOENT";
         const message = isNotFound
-          ? `Cannot find sculta executable "${this.options.scultaBin}". Install sculta or pass --sculta-bin <path>.`
+          ? `Cannot find sculta executable "${this.options.scultaBin}". Install sculta (e.g. \`npm i -g sculta-3d\`) or pass --sculta-bin <path>.`
           : `Failed to start "${this.options.scultaBin}": ${execResult.spawnError.message}`;
         return {
           ok: false,
-          evalMs,
+          evalMs: wallEvalMs,
           exitCode: null,
           timedOut: false,
           summary: message,
@@ -427,19 +719,22 @@ export class ScultaRunner {
       }
 
       if (execResult.timedOut || execResult.exitCode !== 0) {
+        const combinedErr = execResult.stderr.trim()
+          ? execResult.stderr
+          : execResult.stdout;
         const parsed = parseScultaDiagnostics(
-          execResult.stderr || execResult.stdout,
+          combinedErr,
           execResult.exitCode,
           execResult.timedOut,
         );
         return {
           ok: false,
-          evalMs,
+          evalMs: wallEvalMs,
           exitCode: execResult.exitCode,
           timedOut: execResult.timedOut,
           summary: parsed.summary,
           diagnostics: parsed.diagnostics,
-          rawStderr: execResult.stderr,
+          rawStderr: combinedErr,
         };
       }
 
@@ -450,7 +745,7 @@ export class ScultaRunner {
         const message = `Sculta exited 0 but did not produce expected GLB output at ${path.basename(glbPath)}.`;
         return {
           ok: false,
-          evalMs,
+          evalMs: wallEvalMs,
           exitCode: 0,
           timedOut: false,
           summary: message,
@@ -477,22 +772,15 @@ export class ScultaRunner {
       }
 
       const stats = inspectGlbStats(glb);
-      let lintReport = parseScultaLint(execResult.stdout, execResult.stderr, true);
-
-      // 若显式启用或 eval 输出无明确接触诊断，可尝试调用 sculta inspect --lint（不支持时安全静默降级）
-      if (this.options.runInspectLint) {
-        const inspected = await this.inspectLint(scriptSource, cwd);
-        if (inspected) {
-          lintReport = inspected;
-        }
-      }
+      const jsonMeta = extractScultaJsonMeta(execResult.stdout);
+      const lintReport = parseScultaLint(execResult.stdout, execResult.stderr, true);
 
       return {
         ok: true,
-        evalMs,
+        evalMs: jsonMeta.elapsedMs ?? wallEvalMs,
         glb,
         svg,
-        triCount: stats?.triCount ?? null,
+        triCount: jsonMeta.triCount ?? stats?.triCount ?? null,
         bbox: stats?.bbox ?? null,
         lint: lintReport.status,
         lintReport,
@@ -506,31 +794,7 @@ export class ScultaRunner {
     }
   }
 
-  async inspectLint(scriptSource: string, cwd?: string): Promise<LintReport | null> {
-    const timeoutMs = Math.min(this.options.timeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS, 5000);
-    const args: string[] = [
-      ...(this.options.scultaArgsPrefix ?? []),
-      "inspect",
-      "--lint",
-    ];
-    const res = await this.spawnIsolated(
-      this.options.scultaBin,
-      args,
-      scriptSource,
-      timeoutMs,
-      cwd,
-      false,
-    );
-    if (res.spawnError || res.timedOut || res.exitCode !== 0) {
-      return null;
-    }
-    if (!res.stdout.trim() && !res.stderr.trim()) {
-      return null;
-    }
-    return parseScultaLint(res.stdout, res.stderr, true);
-  }
-
-  // 隔离调用本机 sculta CLI 导出 3mf / stl / step / glb / svg
+  // 隔离调用本机 sculta CLI 导出完整装配体 3mf / stl / step / glb / svg
   async exportArtifact(
     scriptSource: string,
     format: ExportFormat,
@@ -541,18 +805,25 @@ export class ScultaRunner {
     const outPath = path.join(cacheDir, `export-${runId}.${format}`);
     const timeoutMs = this.options.timeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS;
 
+    const resolved = resolveScultaExecutable(
+      this.options.scultaBin,
+      this.options.scultaArgsPrefix ?? [],
+    );
+
     const args: string[] = [
-      ...(this.options.scultaArgsPrefix ?? []),
+      ...resolved.argsPrefix,
       "eval",
+      "--scene",
       "--strict",
       format === "svg" ? "--draw" : "--out",
       outPath,
+      "-",
     ];
 
     const startedAt = performance.now();
     try {
       const res = await this.spawnIsolated(
-        this.options.scultaBin,
+        resolved.command,
         args,
         scriptSource,
         timeoutMs,
@@ -571,7 +842,7 @@ export class ScultaRunner {
       }
       if (res.timedOut || res.exitCode !== 0) {
         const parsed = parseScultaDiagnostics(
-          res.stderr || res.stdout,
+          res.stderr.trim() ? res.stderr : res.stdout,
           res.exitCode,
           res.timedOut,
         );

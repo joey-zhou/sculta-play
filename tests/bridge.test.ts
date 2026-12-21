@@ -9,6 +9,7 @@ import {
   decodeWsFrames,
   encodeGlbFrame,
   encodeWsFrame,
+  extractNodeScriptFromCmdShim,
   inspectGlbStats,
   parseScultaDiagnostics,
   parseScultaLint,
@@ -185,6 +186,87 @@ describe("Sculta stderr parser, isolated runner & debounced watcher", () => {
 
     const strictFail = parseScultaDiagnostics("", 3);
     expect(strictFail.diagnostics[0]?.code).toBe("STRICT_MANIFOLD");
+
+    // 真实 sculta v0.4 --json 错误格式
+    const jsonErr = parseScultaDiagnostics(
+      JSON.stringify({
+        ok: false,
+        error: "line 3: unknown operator 'bevell'",
+      }),
+      1,
+    );
+    expect(jsonErr.diagnostics[0]).toMatchObject({
+      line: 3,
+      message: "unknown operator 'bevell'",
+    });
+  });
+
+  it("parses real sculta v0.4 nested --json --critique lint reports and Windows .cmd shims", async () => {
+    // 真实 sculta --critique --json：仅含 FlushContact 且 clean=true 时主状态保持 WATER-TIGHT
+    const cleanNested = parseScultaLint(
+      JSON.stringify({
+        ok: true,
+        elapsed_ms: 12.4,
+        parts: {
+          plate: { tris: 736, watertight: true },
+          boss: { tris: 256, watertight: true },
+        },
+        lint: {
+          clean: true,
+          contacts: [
+            { a: "boss", b: "plate", kind: "FlushContact", min_distance: 0 },
+          ],
+          findings: [],
+        },
+      }),
+    );
+    expect(cleanNested.status).toBe("WATER-TIGHT");
+    expect(cleanNested.watertight).toBe(true);
+    expect(cleanNested.findings[0]).toMatchObject({
+      status: "CONTACT",
+      parts: ["boss", "plate"],
+    });
+
+    // clean=true 且 contacts/findings 均为空时不得泄露原始 JSON 到 findings 文本
+    const emptyCleanJson = parseScultaLint(
+      JSON.stringify({
+        ok: true,
+        text: "OK parts=2 WT=ok",
+        lint: { clean: true, contacts: [], findings: [] },
+      }),
+    );
+    expect(emptyCleanJson.status).toBe("WATER-TIGHT");
+    expect(emptyCleanJson.findings).toHaveLength(1);
+    expect(emptyCleanJson.findings[0]?.message).not.toContain("{");
+
+    // 真实 sculta --critique --json 干涉报告
+    const clashNested = parseScultaLint(
+      JSON.stringify({
+        ok: true,
+        lint: {
+          clean: false,
+          contacts: [{ a: "a", b: "b", kind: "Intersecting", min_distance: 0 }],
+          findings: [
+            {
+              code: "PART_INTERSECTION",
+              message: "parts volumetrically interpenetrate",
+              part: "a<->b",
+              severity: "warn",
+            },
+          ],
+        },
+      }),
+    );
+    expect(clashNested.status).toBe("INTERSECTING");
+    expect(clashNested.findings).toHaveLength(1);
+    expect(clashNested.findings[0]?.parts).toEqual(["a", "b"]);
+
+    // 验证 Windows npm .cmd shim 安全解析（全程保持 shell: false）
+    const dir = await makeTempDir();
+    const targetMjs = path.join(dir, "sculta.mjs");
+    await writeFile(targetMjs, "export {};", "utf8");
+    const fakeShim = `@ECHO off\r\n"%_prog%"  "%dp0%\\sculta.mjs" %*\r\n`;
+    expect(extractNodeScriptFromCmdShim(fakeShim, dir)).toBe(targetMjs);
   });
 
   it("parses JSON and text sculta lint reports with severity prioritization", () => {
