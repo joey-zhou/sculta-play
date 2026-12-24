@@ -54,6 +54,18 @@ const blueprintDrawer = mustGet<HTMLElement>("blueprint-drawer");
 const bpSourceBadge = mustGet<HTMLSpanElement>("bp-source-badge");
 const bpZoomVal = mustGet<HTMLSpanElement>("bp-zoom-val");
 const bpSvgImg = mustGet<HTMLImageElement>("bp-svg-img");
+const codeDrawer = mustGet<HTMLElement>("code-drawer");
+const codeModeBadge = mustGet<HTMLSpanElement>("code-mode-badge");
+const codeFileLabel = mustGet<HTMLSpanElement>("code-file-label");
+const codeGutter = mustGet<HTMLPreElement>("code-gutter");
+const codeEditor = mustGet<HTMLTextAreaElement>("code-editor");
+const codeFoot = mustGet<HTMLDivElement>("code-foot");
+const cameraSelect = mustGet<HTMLSelectElement>("camera-select");
+const btnLightingMode = mustGet<HTMLButtonElement>("btn-lighting-mode");
+const btnCode = mustGet<HTMLButtonElement>("btn-code");
+const btnCodeCopy = mustGet<HTMLButtonElement>("btn-code-copy");
+const btnCodeSave = mustGet<HTMLButtonElement>("btn-code-save");
+const btnCodeClose = mustGet<HTMLButtonElement>("btn-code-close");
 const inspector = mustGet<HTMLElement>("inspector");
 const slicerContourInfo = mustGet<HTMLDivElement>("slicer-contour-info");
 const assemblyCountEl = mustGet<HTMLSpanElement>("assembly-count");
@@ -99,10 +111,14 @@ let currentUnit: LengthUnit = "mm";
 let currentPresetId: string | null = GALLERY_PRESETS[0]?.id ?? null;
 let watchFileName: string | null = null;
 let bridgeHasScript = false;
+let bridgeWatchActive = false;
+let bridgeSourceContent: string | null = null;
 let bridgeSvgContent: string | null = null;
 let activeSvgContent: string | null = null;
 let activeSvgBlobUrl: string | null = null;
 let bpZoom = 100;
+let isCodeDirty = false;
+let loadToken = 0;
 let lastModelStats: ViewportModelStats | null = null;
 let currentLintReport: LintReport = {
   status: "WATER-TIGHT",
@@ -291,11 +307,121 @@ function applyBlueprintZoom(nextZoom: number): void {
   bpSvgImg.style.width = `${bpZoom}%`;
 }
 
+function syncCodeGutter(): void {
+  const lineCount = Math.max(1, codeEditor.value.split("\n").length);
+  const nums: string[] = [];
+  for (let i = 1; i <= lineCount; i++) {
+    nums.push(String(i));
+  }
+  codeGutter.textContent = nums.join("\n");
+  codeGutter.scrollTop = codeEditor.scrollTop;
+}
+
+function updateCodeDrawerState(options?: {
+  forceSource?: boolean;
+}): void {
+  const preset = currentPresetId
+    ? GALLERY_PRESETS.find((p) => p.id === currentPresetId) ?? null
+    : null;
+  const editable = Boolean(bridgeWatchActive && currentPresetId === null && watchFileName);
+
+  codeEditor.readOnly = !editable;
+  btnCodeSave.classList.toggle("hidden", !editable);
+
+  if (preset) {
+    codeModeBadge.textContent = "READ-ONLY";
+    codeFileLabel.textContent = preset.sourceFile;
+    codeFoot.textContent = `Copy and run locally: npx sculta-play --watch examples/${preset.sourceFile}`;
+    if (options?.forceSource || codeEditor.value !== preset.sourceCode) {
+      codeEditor.value = preset.sourceCode;
+      isCodeDirty = false;
+      syncCodeGutter();
+    }
+    return;
+  }
+
+  if (watchFileName && bridgeSourceContent !== null && currentPresetId === null) {
+    codeModeBadge.textContent = editable
+      ? isCodeDirty
+        ? "MODIFIED"
+        : "LIVE EDIT"
+      : "READ-ONLY";
+    codeFileLabel.textContent = watchFileName;
+    codeFoot.textContent = editable
+      ? "Ctrl+S / Save & Eval writes back and triggers hot-reload"
+      : "Preview mode · Start with --watch to edit and save inline";
+    if (options?.forceSource || !isCodeDirty) {
+      codeEditor.value = bridgeSourceContent;
+      isCodeDirty = false;
+      syncCodeGutter();
+    }
+    return;
+  }
+
+  codeModeBadge.textContent = "LOCAL GLB";
+  codeFileLabel.textContent = lastModelStats?.label ?? "model.glb";
+  codeFoot.textContent = "External .glb loaded · Attach a .sculta file via --watch to edit source";
+  if (options?.forceSource) {
+    codeEditor.value = "# No Sculta-Pipe source attached for this external .glb.\n";
+    isCodeDirty = false;
+    syncCodeGutter();
+  }
+}
+
+function toggleCodeDrawer(force?: boolean): void {
+  const shouldOpen = force ?? codeDrawer.classList.contains("hidden");
+  codeDrawer.classList.toggle("hidden", !shouldOpen);
+  btnCode.classList.toggle("active", shouldOpen);
+  if (shouldOpen) {
+    blueprintDrawer.classList.add("hidden");
+    btnBlueprint.classList.remove("active");
+    lintPopover.classList.add("hidden");
+    updateCodeDrawerState();
+    syncCodeGutter();
+  }
+}
+
+function syncCameraAndLightingUi(stats: ViewportModelStats): void {
+  if (stats.embeddedCameras.length > 0) {
+    cameraSelect.classList.remove("hidden");
+    const activeCamId = viewport.getActiveEmbeddedCameraId();
+    cameraSelect.innerHTML = "";
+    const freeOpt = document.createElement("option");
+    freeOpt.value = "";
+    freeOpt.textContent = "Cam: Free";
+    cameraSelect.appendChild(freeOpt);
+    for (const cam of stats.embeddedCameras) {
+      const opt = document.createElement("option");
+      opt.value = cam.id;
+      opt.textContent = `Cam: ${cam.name}`;
+      cameraSelect.appendChild(opt);
+    }
+    cameraSelect.value = activeCamId ?? "";
+  } else {
+    cameraSelect.classList.add("hidden");
+    cameraSelect.innerHTML = "";
+  }
+
+  if (stats.embeddedLightCount > 0) {
+    btnLightingMode.classList.remove("hidden");
+    const isScene = stats.lightingMode === "scene";
+    btnLightingMode.textContent = isScene ? "Scene" : "HDRI";
+    btnLightingMode.classList.toggle("active", isScene);
+    btnLightingMode.title = isScene
+      ? "Scene native lights (KHR_lights_punctual) · Click for Studio HDRI"
+      : "Studio HDRI (PMREM) · Click for Scene native lights";
+  } else {
+    btnLightingMode.classList.add("hidden");
+  }
+}
+
 function toggleBlueprintDrawer(force?: boolean): void {
   const shouldOpen = force ?? blueprintDrawer.classList.contains("hidden");
   blueprintDrawer.classList.toggle("hidden", !shouldOpen);
   btnBlueprint.classList.toggle("active", shouldOpen);
   if (shouldOpen) {
+    codeDrawer.classList.add("hidden");
+    btnCode.classList.remove("active");
     lintPopover.classList.add("hidden");
     refreshBlueprintIfOpen();
   }
@@ -358,6 +484,7 @@ function updateStatsUi(stats: ViewportModelStats): void {
   metricReloads.textContent = String(stats.reloadCount);
   metricVram.textContent = String(stats.gpuGeometries);
   renderAssemblyTree(viewport.getAssemblyParts());
+  syncCameraAndLightingUi(stats);
   syncSlicerControls(viewport.getSlicer().getState());
   refreshBlueprintIfOpen();
 }
@@ -408,7 +535,7 @@ function setStatusBadge(state: BridgeConnectionState, label?: string): void {
     statusText.textContent = state === "connecting" ? "CONNECTING..." : "RECONNECTING...";
   } else {
     statusPill.classList.add("pill-standalone");
-    statusText.textContent = label ?? "GALLERY · 4 PARTS";
+    statusText.textContent = label ?? `GALLERY · ${GALLERY_PRESETS.length} PARTS`;
   }
 }
 
@@ -445,35 +572,96 @@ function renderPresets(): void {
 function loadPreset(presetId: string, preserveCamera = false): void {
   const preset = GALLERY_PRESETS.find((p) => p.id === presetId);
   if (!preset) return;
+  const token = ++loadToken;
   currentPresetId = preset.id;
   bridgeSvgContent = null;
   hideErrorBanner();
-  const root = preset.build();
-  const stats = viewport.mountObject(root, {
-    preserveCamera,
-    label: preset.name,
-  });
-  updateLintUi(
-    {
-      status: "WATER-TIGHT",
-      watertight: true,
-      findings: [
-        {
-          status: "WATER-TIGHT",
-          severity: "ok",
-          code: "WATER-TIGHT",
-          message: `${preset.name} manifold geometry ready for slicing & 3D print export.`,
-        },
-      ],
-    },
-    "STUDIO PRESET",
-  );
-  updateStatsUi(stats);
+
+  const applyGalleryLint = (note: string, code = "WATER-TIGHT") => {
+    updateLintUi(
+      {
+        status: "WATER-TIGHT",
+        watertight: true,
+        findings: [
+          {
+            status: "WATER-TIGHT",
+            severity: "ok",
+            code,
+            message: note,
+          },
+        ],
+      },
+      preset.glbUrl ? "SCULTA v0.4.8 GLB" : "STUDIO PRESET",
+    );
+  };
+
+  const mountFallback = () => {
+    if (token !== loadToken) return;
+    const root = preset.build();
+    const stats = viewport.mountObject(root, {
+      preserveCamera,
+      label: preset.name,
+    });
+    applyGalleryLint(
+      `${preset.name} manifold geometry ready for slicing & 3D print export.`,
+    );
+    updateStatsUi(stats);
+    updateCodeDrawerState({ forceSource: true });
+    renderPresets();
+  };
+
   renderPresets();
+  updateCodeDrawerState({ forceSource: true });
+
+  if (preset.glbUrl) {
+    void fetch(preset.glbUrl)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.arrayBuffer();
+      })
+      .then((buf) => {
+        if (token !== loadToken) return null;
+        return viewport.loadGlbBuffer(buf, {
+          preserveCamera,
+          label: preset.name,
+        });
+      })
+      .then((stats) => {
+        if (!stats || token !== loadToken) return;
+        const extras: string[] = [];
+        if (stats.embeddedCameras.length > 0) {
+          extras.push(`${stats.embeddedCameras.length} cameras`);
+        }
+        if (stats.embeddedLightCount > 0) {
+          extras.push(`${stats.embeddedLightCount} lights`);
+        }
+        if (stats.materialFidelity.vertexColorMeshes > 0) {
+          extras.push("vertexColors");
+        }
+        if (stats.materialFidelity.emissiveMaterials > 0) {
+          extras.push("emissive");
+        }
+        applyGalleryLint(
+          extras.length > 0
+            ? `${preset.name} verified watertight · Loaded ${extras.join(", ")}.`
+            : `${preset.name} verified watertight and ready for inspection.`,
+          "WATER-TIGHT",
+        );
+        updateStatsUi(stats);
+        updateCodeDrawerState({ forceSource: true });
+      })
+      .catch(() => {
+        mountFallback();
+      });
+    return;
+  }
+
+  mountFallback();
 }
 
 async function loadLocalGlbFile(file: File): Promise<void> {
   try {
+    loadToken += 1;
     const buffer = await file.arrayBuffer();
     currentPresetId = null;
     bridgeSvgContent = null;
@@ -498,6 +686,7 @@ async function loadLocalGlbFile(file: File): Promise<void> {
       "LOCAL GLB",
     );
     updateStatsUi(stats);
+    updateCodeDrawerState({ forceSource: true });
     renderPresets();
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -552,6 +741,13 @@ async function handleExport(format: ExportFormat): Promise<void> {
 
   if (format === "step") {
     showToast("Analytic B-Rep .step export requires local --watch mode with sculta CLI.");
+    return;
+  }
+
+  if (format === "pdf") {
+    showToast(
+      "Vector .pdf export requires local --watch mode with native sculta >= v0.4.8 (use .svg in gallery).",
+    );
     return;
   }
 
@@ -621,6 +817,96 @@ lintPill.addEventListener("click", () => {
   }
 });
 btnLintClose.addEventListener("click", () => lintPopover.classList.add("hidden"));
+
+async function saveCodeFromDrawer(): Promise<void> {
+  if (!bridgeWatchActive || currentPresetId !== null || !watchFileName) return;
+  btnCodeSave.disabled = true;
+  try {
+    const res = await fetch("/api/source", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source: codeEditor.value }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      showToast(`Save failed: ${payload.error ?? res.statusText}`);
+      return;
+    }
+    bridgeSourceContent = codeEditor.value;
+    isCodeDirty = false;
+    updateCodeDrawerState();
+    showToast(`Saved ${watchFileName} · Re-evaluating...`);
+  } catch (err) {
+    showToast(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    btnCodeSave.disabled = false;
+  }
+}
+
+btnCode.addEventListener("click", () => toggleCodeDrawer());
+btnCodeClose.addEventListener("click", () => toggleCodeDrawer(false));
+btnCodeCopy.addEventListener("click", () => {
+  void navigator.clipboard
+    .writeText(codeEditor.value)
+    .then(() => {
+      btnCodeCopy.textContent = "Copied!";
+      window.setTimeout(() => {
+        btnCodeCopy.textContent = "Copy";
+      }, 1400);
+    })
+    .catch(() => {
+      codeEditor.focus();
+      codeEditor.select();
+      showToast("Selected source — press Ctrl+C to copy.");
+    });
+});
+btnCodeSave.addEventListener("click", () => void saveCodeFromDrawer());
+codeEditor.addEventListener("scroll", () => {
+  codeGutter.scrollTop = codeEditor.scrollTop;
+});
+codeEditor.addEventListener("input", () => {
+  if (!codeEditor.readOnly) {
+    isCodeDirty = codeEditor.value !== (bridgeSourceContent ?? "");
+    codeModeBadge.textContent = isCodeDirty ? "MODIFIED" : "LIVE EDIT";
+  }
+  syncCodeGutter();
+});
+codeEditor.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    void saveCodeFromDrawer();
+    return;
+  }
+  if (e.key === "Tab" && !codeEditor.readOnly) {
+    e.preventDefault();
+    const start = codeEditor.selectionStart;
+    const end = codeEditor.selectionEnd;
+    codeEditor.value =
+      codeEditor.value.slice(0, start) + "  " + codeEditor.value.slice(end);
+    codeEditor.selectionStart = codeEditor.selectionEnd = start + 2;
+    isCodeDirty = codeEditor.value !== (bridgeSourceContent ?? "");
+    codeModeBadge.textContent = isCodeDirty ? "MODIFIED" : "LIVE EDIT";
+    syncCodeGutter();
+  }
+});
+
+cameraSelect.addEventListener("change", () => {
+  const id = cameraSelect.value;
+  if (!id) {
+    viewport.setCameraPreset("fit");
+  } else {
+    viewport.selectEmbeddedCamera(id);
+  }
+});
+
+btnLightingMode.addEventListener("click", () => {
+  const next = viewport.getLightingMode() === "studio" ? "scene" : "studio";
+  viewport.setLightingMode(next);
+  if (lastModelStats) {
+    lastModelStats = { ...lastModelStats, lightingMode: viewport.getLightingMode() };
+    syncCameraAndLightingUi(lastModelStats);
+  }
+});
 
 btnBlueprint.addEventListener("click", () => toggleBlueprintDrawer());
 btnBpClose.addEventListener("click", () => toggleBlueprintDrawer(false));
@@ -748,7 +1034,10 @@ document.addEventListener("click", (e) => {
 for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-view]")) {
   btn.addEventListener("click", () => {
     const preset = btn.dataset.view as CameraPresetKey | undefined;
-    if (preset) viewport.setCameraPreset(preset);
+    if (preset) {
+      viewport.setCameraPreset(preset);
+      cameraSelect.value = "";
+    }
   });
 }
 
@@ -851,8 +1140,10 @@ window.addEventListener("keydown", (e) => {
   const key = e.key.toLowerCase();
   if (key >= "1" && key <= "6") {
     viewport.setCameraPreset(key as CameraPresetKey);
+    cameraSelect.value = "";
   } else if (key === "0" || key === "f") {
     viewport.setCameraPreset("fit");
+    cameraSelect.value = "";
   } else if (key === "o") {
     btnOrtho.click();
   } else if (key === "w") {
@@ -863,6 +1154,8 @@ window.addEventListener("keydown", (e) => {
     btnGrid.click();
   } else if (key === "t") {
     btnTheme.click();
+  } else if (key === "c") {
+    toggleCodeDrawer();
   } else if (key === "b") {
     toggleBlueprintDrawer();
   } else if (key === "l") {
@@ -889,6 +1182,11 @@ if (wsUrl) {
     onHello: (msg) => {
       watchFileName = msg.file;
       bridgeHasScript = Boolean(msg.file);
+      bridgeWatchActive = Boolean(msg.watchActive && msg.file);
+      if (msg.file) {
+        currentPresetId = null;
+        updateCodeDrawerState();
+      }
       setStatusBadge(
         "connected",
         msg.watchActive && msg.file
@@ -901,7 +1199,15 @@ if (wsUrl) {
     onEvaluating: (file) => {
       setStatusBadge("connected", `EVAL · ${file}`);
     },
+    onSource: (msg) => {
+      watchFileName = msg.file;
+      bridgeSourceContent = msg.source;
+      if (currentPresetId === null) {
+        updateCodeDrawerState();
+      }
+    },
     onMesh: (meta, glbBuffer) => {
+      loadToken += 1;
       hideErrorBanner();
       currentPresetId = null;
       bridgeHasScript = true;
@@ -916,7 +1222,10 @@ if (wsUrl) {
           preserveCamera: true,
           label: meta.file,
         })
-        .then((stats) => updateStatsUi(stats))
+        .then((stats) => {
+          updateStatsUi(stats);
+          updateCodeDrawerState();
+        })
         .catch((err) => {
           showErrorBanner({
             type: "error",

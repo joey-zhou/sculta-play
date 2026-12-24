@@ -1,0 +1,69 @@
+# Precision Helical-Bevel Gear Drive (Sculta v0.4.8 Showcase)
+# Showcases: helical gear(), bevel_gear(), vcolor(), emissive ring,
+#            embedded glTF cameras & KHR_lights_punctual scene lights.
+# Run: npx sculta-play --watch examples/gear-drive.sculta
+units("mm")
+
+# 1. Anodized dark steel mounting collar
+base = pipe(30, 10, 6)
+  | align_z0(0)
+  | mat("oxide_base", color=(0.18, 0.22, 0.28), metallic=0.84, roughness=0.34)
+
+# 2. Helical spur gear with z-axis heat-tempered vertex color gradient
+helical = gear(24, 2, 16, helix=22, helix_steps=16, bore=10)
+  | align_z0(6)
+  | vcolor(low=(0.36, 0.56, 0.84), high=(0.90, 0.84, 0.72), axis="z")
+  | mat("tempered_steel", metallic=0.92, roughness=0.22)
+
+# 3. Emissive telemetry indicator ring seated flush on top of helical gear
+glow_ring = pipe(14.5, 10.2, 2.2)
+  | align_z0(22)
+  | mat(
+      "telemetry_ring",
+      color=(0.08, 0.58, 0.90),
+      emissive=(0.18, 0.82, 1.0),
+      emissive_strength=2.2,
+      metallic=0.25,
+      roughness=0.20,
+    )
+
+# 4. Precision bevel gear crown (solid gear + central bore cut for strict manifold)
+bevel = bevel_gear(16, 2, cone=45, fw=8)
+  | cut(cyl(6, 30))
+  | align_z0(24.2)
+  | mat("machined_brass", color=(0.88, 0.72, 0.36), metallic=0.94, roughness=0.19)
+
+# 5. Stepped ground chrome center shaft (0.2 mm radial clearance inside bores)
+shaft = pipe(5.8, 2.6, 36)
+  | align_z0(0)
+  | mat("chrome_shaft", color=(0.88, 0.91, 0.96), metallic=0.96, roughness=0.14)
+
+# Embedded glTF cameras (#472) — switchable via the topbar Camera dropdown
+cam_hero = camera(eye=(76, -72, 54), target=(0, 0, 15), fov=36, name="Hero 3/4")
+cam_bevel = camera(eye=(46, -34, 34), target=(0, 0, 22), fov=33, name="Bevel Detail")
+cam_top = camera(eye=(0, -0.5, 98), target=(0, 0, 15), fov=35, name="Top Axial")
+
+# Embedded KHR_lights_punctual scene lights (#472) — toggle Studio HDRI / Scene Lights
+key_light = light(
+  kind="point",
+  at=(75, -55, 78),
+  color=(1.0, 0.88, 0.70),
+  intensity=0.035,
+  name="Warm Key",
+)
+rim_spot = light(
+  kind="spot",
+  at=(-68, 54, 60),
+  target=(0, 0, 15),
+  color=(0.28, 0.78, 1.0),
+  intensity=0.028,
+  inner_cone=20,
+  outer_cone=42,
+  name="Cyan Rim",
+)
+sun_fill = sun(
+  dir=(-0.4, 0.5, -0.8),
+  color=(0.94, 0.96, 1.0),
+  intensity=1.2,
+  name="Key Sun",
+)

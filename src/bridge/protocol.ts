@@ -40,7 +40,7 @@ export interface LintReport {
   findings: LintFinding[];
 }
 
-export type ExportFormat = "3mf" | "stl" | "step" | "glb" | "svg";
+export type ExportFormat = "3mf" | "stl" | "step" | "glb" | "svg" | "pdf";
 
 export const SUPPORTED_EXPORT_FORMATS: readonly ExportFormat[] = [
   "3mf",
@@ -48,6 +48,7 @@ export const SUPPORTED_EXPORT_FORMATS: readonly ExportFormat[] = [
   "step",
   "glb",
   "svg",
+  "pdf",
 ];
 
 export type ServerMessage =
@@ -95,6 +96,12 @@ export type ServerMessage =
       seq: number;
       file: string;
       svg: string;
+    }
+  | {
+      type: "source";
+      seq: number;
+      file: string;
+      source: string;
     }
   | {
       type: "pong";

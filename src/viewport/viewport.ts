@@ -5,6 +5,15 @@ import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { SectionSlicer, type AxisSliceState, type SliceAxis, type SlicerState } from "../slicer/slicer.js";
 import { disposeObject3D, type DisposalStats } from "./disposal.js";
+import {
+  applyLightingMode,
+  extractEmbeddedCameras,
+  extractEmbeddedLights,
+  normalizeMaterialFidelity,
+  type EmbeddedCameraInfo,
+  type LightingMode,
+  type MaterialFidelitySummary,
+} from "./scene-nodes.js";
 
 export type CameraPresetKey = "1" | "2" | "3" | "4" | "5" | "6" | "fit";
 export type ViewportTheme = "dark" | "light";
@@ -23,6 +32,10 @@ export interface ViewportModelStats {
   lastDisposed: DisposalStats;
   gpuGeometries: number;
   gpuTextures: number;
+  embeddedCameras: EmbeddedCameraInfo[];
+  embeddedLightCount: number;
+  lightingMode: LightingMode;
+  materialFidelity: MaterialFidelitySummary;
 }
 
 export interface ViewportTelemetry {
@@ -98,6 +111,7 @@ export class StudioViewport {
   private readonly slicer: SectionSlicer;
 
   private readonly modelAnchor = new THREE.Group();
+  private readonly hemiLight: THREE.HemisphereLight;
   private readonly keyLight: THREE.DirectionalLight;
   private readonly rimLight: THREE.DirectionalLight;
   private readonly shadowFloor: THREE.Mesh;
@@ -109,6 +123,15 @@ export class StudioViewport {
   private highlightOverlay: THREE.Group | null = null;
   private partEntries: PartEntry[] = [];
   private highlightedPartId: string | null = null;
+  private embeddedCameras: EmbeddedCameraInfo[] = [];
+  private embeddedLights: THREE.Light[] = [];
+  private activeEmbeddedCameraId: string | null = null;
+  private lightingMode: LightingMode = "studio";
+  private materialFidelity: MaterialFidelitySummary = {
+    vertexColorMeshes: 0,
+    emissiveMapMaterials: 0,
+    emissiveMaterials: 0,
+  };
   private mmPerUnit = 1;
   private currentBox = new THREE.Box3(
     new THREE.Vector3(-48, 0, -32),
@@ -175,8 +198,8 @@ export class StudioViewport {
     pmrem.dispose();
 
     // 三点工业摄影棚布光：主光投影 + 冷色轮廓补光 + 底部漫反射
-    const hemi = new THREE.HemisphereLight(0xf1f5f9, 0x1e293b, 0.45);
-    this.scene.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight(0xf1f5f9, 0x1e293b, 0.45);
+    this.scene.add(this.hemiLight);
 
     this.keyLight = new THREE.DirectionalLight(0xffffff, 1.55);
     this.keyLight.position.set(120, 180, 130);
@@ -357,22 +380,82 @@ export class StudioViewport {
     this.slicer.reset();
   }
 
+  getEmbeddedCameras(): EmbeddedCameraInfo[] {
+    return this.embeddedCameras;
+  }
+
+  getActiveEmbeddedCameraId(): string | null {
+    return this.activeEmbeddedCameraId;
+  }
+
+  getEmbeddedLightCount(): number {
+    return this.embeddedLights.length;
+  }
+
+  getLightingMode(): LightingMode {
+    return this.lightingMode;
+  }
+
+  setLightingMode(mode: LightingMode): LightingMode {
+    this.lightingMode = applyLightingMode(
+      mode,
+      [this.hemiLight, this.keyLight, this.rimLight],
+      this.scene,
+      this.embeddedLights,
+    );
+    return this.lightingMode;
+  }
+
+  selectEmbeddedCamera(cameraId: string): boolean {
+    const cam = this.embeddedCameras.find((c) => c.id === cameraId);
+    if (!cam) return false;
+    if (cam.type === "perspective" && this.orthographic) {
+      this.setOrthographic(false);
+    } else if (cam.type === "orthographic" && !this.orthographic) {
+      this.setOrthographic(true);
+    }
+
+    const size = this.currentBox.getSize(new THREE.Vector3());
+    const radius = Math.max(size.length() * 0.5, 1e-4);
+
+    if (
+      cam.type === "perspective" &&
+      this.activeCamera instanceof THREE.PerspectiveCamera &&
+      typeof cam.fov === "number" &&
+      Number.isFinite(cam.fov)
+    ) {
+      this.activeCamera.fov = cam.fov;
+    }
+    this.activeCamera.near = Math.max(Math.min(cam.near || radius * 0.002, radius * 0.02), 1e-5);
+    this.activeCamera.far = Math.max(cam.far || 0, radius * 120, 10);
+    this.activeCamera.position.set(...cam.position);
+    this.controls.target.set(...cam.target);
+    this.activeCamera.updateProjectionMatrix();
+    this.controls.update();
+    this.activeEmbeddedCameraId = cam.id;
+    return true;
+  }
+
   async loadGlbBuffer(
     buffer: ArrayBuffer,
     options?: { preserveCamera?: boolean; label?: string },
   ): Promise<ViewportModelStats> {
-    const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
-      this.loader.parse(
-        buffer,
-        "",
-        (parsed) => resolve({ scene: parsed.scene }),
-        (err) => reject(err instanceof Error ? err : new Error(String(err))),
-      );
-    });
+    const gltf = await new Promise<{ scene: THREE.Group; cameras: THREE.Camera[] }>(
+      (resolve, reject) => {
+        this.loader.parse(
+          buffer,
+          "",
+          (parsed) =>
+            resolve({ scene: parsed.scene, cameras: parsed.cameras ?? [] }),
+          (err) => reject(err instanceof Error ? err : new Error(String(err))),
+        );
+      },
+    );
     return this.mountObject(gltf.scene, {
       preserveCamera: options?.preserveCamera ?? this.hasInitialFrame,
       label: options?.label ?? "model.glb",
       isGltfSource: true,
+      extraCameras: gltf.cameras,
     });
   }
 
@@ -383,6 +466,7 @@ export class StudioViewport {
       label?: string;
       isGltfSource?: boolean;
       mmPerUnit?: number;
+      extraCameras?: readonly THREE.Camera[];
     },
   ): ViewportModelStats {
     const prevMmPerUnit = this.mmPerUnit;
@@ -400,6 +484,7 @@ export class StudioViewport {
       }
     });
 
+    this.materialFidelity = normalizeMaterialFidelity(root);
     this.currentModel = root;
     this.currentLabel = options?.label ?? "Model";
     this.modelAnchor.add(root);
@@ -417,6 +502,19 @@ export class StudioViewport {
     } else {
       this.mmPerUnit = options?.mmPerUnit ?? (options?.isGltfSource ? 1000 : 1);
     }
+
+    this.embeddedCameras = extractEmbeddedCameras(
+      root,
+      this.currentBox,
+      options?.extraCameras ?? [],
+    );
+    this.embeddedLights = extractEmbeddedLights(root);
+    this.lightingMode = applyLightingMode(
+      this.lightingMode,
+      [this.hemiLight, this.keyLight, this.rimLight],
+      this.scene,
+      this.embeddedLights,
+    );
 
     this.rebuildOverlays();
     this.applyMaterialFlags();
@@ -445,6 +543,7 @@ export class StudioViewport {
   }
 
   setCameraPreset(preset: CameraPresetKey): void {
+    this.activeEmbeddedCameraId = null;
     const center = this.currentBox.getCenter(new THREE.Vector3());
     const size = this.currentBox.getSize(new THREE.Vector3());
     const radius = Math.max(size.length() * 0.5, 1e-4);
@@ -653,6 +752,14 @@ export class StudioViewport {
     this.highlightOverlay = null;
     this.partEntries = [];
     this.highlightedPartId = null;
+    this.embeddedCameras = [];
+    this.embeddedLights = [];
+    this.activeEmbeddedCameraId = null;
+    this.materialFidelity = {
+      vertexColorMeshes: 0,
+      emissiveMapMaterials: 0,
+      emissiveMaterials: 0,
+    };
     this.slicer.clearContours();
     return { geometries, materials, textures };
   }
@@ -962,6 +1069,10 @@ export class StudioViewport {
       lastDisposed,
       gpuGeometries: this.renderer.info.memory.geometries,
       gpuTextures: this.renderer.info.memory.textures,
+      embeddedCameras: this.embeddedCameras,
+      embeddedLightCount: this.embeddedLights.length,
+      lightingMode: this.lightingMode,
+      materialFidelity: this.materialFidelity,
     };
   }
 

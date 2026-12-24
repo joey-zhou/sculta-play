@@ -32,16 +32,21 @@ const TEXTURE_SLOTS = [
   "iridescenceThicknessMap",
 ] as const;
 
-// 严格递归释放 Object3D 子树内所有几何体、材质与贴图，避免连续热重载造成 WebGL 显存泄漏
+// 严格递归释放 Object3D 子树内所有几何体、材质、贴图与灯光阴影目标，避免连续热重载造成 WebGL 显存泄漏
 export function disposeObject3D(root: THREE.Object3D): DisposalStats {
   const geometries = new Set<THREE.BufferGeometry>();
   const materials = new Set<THREE.Material>();
   const textures = new Set<THREE.Texture>();
+  const lights = new Set<THREE.Light>();
 
   root.traverse((obj) => {
     const geom = (obj as { geometry?: unknown }).geometry;
     if (geom instanceof THREE.BufferGeometry) {
       geometries.add(geom);
+    }
+
+    if (obj instanceof THREE.Light) {
+      lights.add(obj);
     }
 
     const mat = (obj as { material?: unknown }).material;
@@ -59,6 +64,15 @@ export function disposeObject3D(root: THREE.Object3D): DisposalStats {
     }
   });
 
+  for (const light of lights) {
+    if (light.shadow?.map) {
+      light.shadow.map.dispose();
+      light.shadow.map = null;
+    }
+    if (typeof light.dispose === "function") {
+      light.dispose();
+    }
+  }
   for (const tex of textures) {
     tex.dispose();
   }

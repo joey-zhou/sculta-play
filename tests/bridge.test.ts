@@ -11,6 +11,7 @@ import {
   encodeWsFrame,
   extractNodeScriptFromCmdShim,
   inspectGlbStats,
+  isUnsupportedPdfDrawError,
   parseScultaDiagnostics,
   parseScultaLint,
   ScultaRunner,
@@ -326,6 +327,13 @@ if (input.includes("HANG")) {
 } else if (input.includes("FAIL")) {
   fs.writeSync(2, "error[E001]: bad radius\\n  --> flange.sculta:4:9\\n");
   process.exitCode = 1;
+} else if (drawIdx !== -1 && process.argv[drawIdx + 1]?.endsWith(".pdf")) {
+  if (input.includes("LEGACY_SCULTA")) {
+    fs.writeSync(2, "ERR: --draw expects a .svg path\\n");
+    process.exitCode = 2;
+  } else {
+    fs.writeFileSync(process.argv[drawIdx + 1], "%PDF-1.4\\n%mock\\n%%EOF\\n");
+  }
 } else {
   const json = JSON.stringify({
     asset: { version: "2.0" },
@@ -384,6 +392,23 @@ if (input.includes("HANG")) {
       if (!timedOut.ok) {
         expect(timedOut.timedOut).toBe(true);
       }
+
+      // 验证矢量 PDF 导出走 --draw <out>.pdf 且对旧版 / WASM 封装优雅降级
+      expect(isUnsupportedPdfDrawError("ERR: --draw expects a .svg path")).toBe(true);
+      expect(isUnsupportedPdfDrawError("syntax error at line 3")).toBe(false);
+
+      const pdfOk = await runner.exportArtifact("box(20, 10, 4)", "pdf");
+      expect(pdfOk.ok).toBe(true);
+      if (pdfOk.ok) {
+        expect(pdfOk.data.subarray(0, 5).toString("ascii")).toBe("%PDF-");
+      }
+
+      const pdfLegacy = await runner.exportArtifact("LEGACY_SCULTA", "pdf");
+      expect(pdfLegacy.ok).toBe(false);
+      if (!pdfLegacy.ok) {
+        expect(pdfLegacy.unsupported).toBe(true);
+        expect(pdfLegacy.summary).toContain("v0.4.8");
+      }
     } finally {
       await runner.dispose();
       await shortTimeoutRunner.dispose();
@@ -439,11 +464,19 @@ import fs from "node:fs";
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
 const outIdx = process.argv.indexOf("--out");
+const drawIdx = process.argv.indexOf("--draw");
 if (input.includes("SYNTAX_ERR")) {
   fs.writeSync(2, "flange.sculta:2:1: unexpected token\\n");
   process.exitCode = 1;
+} else if (drawIdx !== -1 && process.argv[drawIdx + 1]?.endsWith(".pdf")) {
+  if (input.includes("NO_PDF")) {
+    fs.writeSync(2, "ERR: --draw expects a .svg path\\n");
+    process.exitCode = 2;
+  } else {
+    fs.writeFileSync(process.argv[drawIdx + 1], "%PDF-1.4\\n%bridge\\n%%EOF\\n");
+  }
 } else {
-const scale = Number(input.split("=")[1] || "1");
+const scale = Number(/scale=(\\d+)/.exec(input)?.[1] ?? "1");
 const json = JSON.stringify({
   asset: { version: "2.0" },
   meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
@@ -542,6 +575,50 @@ fs.writeFileSync(process.argv[outIdx + 1], Buffer.concat([h, pj]));
       expect(stepExport.status).toBe(200);
       expect(stepExport.headers.get("content-type")).toBe("application/step");
       expect(stepExport.headers.get("content-disposition")).toContain("flange.step");
+
+      const pdfExport = await fetch(`${server.url}/api/export?format=pdf`);
+      expect(pdfExport.status).toBe(200);
+      expect(pdfExport.headers.get("content-type")).toBe("application/pdf");
+      const pdfBytes = new Uint8Array(await pdfExport.arrayBuffer());
+      expect(new TextDecoder("ascii").decode(pdfBytes.subarray(0, 5))).toBe("%PDF-");
+
+      // 验证 /api/source 跨站拒绝 + 同源回写触发热重载 + 旧版 PDF 501 降级
+      const csrfRes = await fetch(`${server.url}/api/source`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://evil.example",
+        },
+        body: JSON.stringify({ source: "scale=9" }),
+      });
+      expect(csrfRes.status).toBe(403);
+
+      const getSrc = await fetch(`${server.url}/api/source`);
+      expect(getSrc.status).toBe(200);
+      const srcJson = (await getSrc.json()) as { file: string; source: string; writable: boolean };
+      expect(srcJson.writable).toBe(true);
+      expect(srcJson.file).toBe("flange.sculta");
+
+      const putRes = await fetch(`${server.url}/api/source`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: server.url,
+        },
+        body: JSON.stringify({ source: "scale=6\n# NO_PDF" }),
+      });
+      expect(putRes.status).toBe(200);
+      await waitUntil(() =>
+        receivedJson.some((m) => m.type === "mesh" && m.triCount === 6),
+      );
+      expect(
+        receivedJson.some((m) => m.type === "source" && m.source.includes("scale=6")),
+      ).toBe(true);
+
+      const unsupportedPdf = await fetch(`${server.url}/api/export?format=pdf`);
+      expect(unsupportedPdf.status).toBe(501);
+      const unsupportedBody = (await unsupportedPdf.json()) as { unsupported?: boolean };
+      expect(unsupportedBody.unsupported).toBe(true);
     } finally {
       ws.close();
       await server.close();

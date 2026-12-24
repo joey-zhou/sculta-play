@@ -59,6 +59,20 @@
         </div>
 
         <div class="bar-group bar-right" role="toolbar" aria-label="Viewport tools">
+          <select
+            id="camera-select"
+            class="bar-select hidden"
+            aria-label="Embedded glTF camera"
+            title="Switch embedded glTF camera"
+          ></select>
+          <button
+            id="btn-lighting-mode"
+            class="btn-icon hidden"
+            type="button"
+            title="Toggle Studio HDRI / Scene native lights"
+          >
+            HDRI
+          </button>
           <button id="btn-edges" class="btn-icon active" title="Hard edges (E)">Edges</button>
           <button id="btn-wire" class="btn-icon" title="Wireframe (W)">Wire</button>
           <button id="btn-grid" class="btn-icon active" title="Grid (G)">Grid</button>
@@ -66,6 +80,9 @@
           <button id="btn-unit" class="btn-icon" title="Toggle mm / m">mm</button>
           <button id="btn-theme" class="btn-icon" title="Toggle Dark / Light (T)">Light</button>
           <span class="bar-sep"></span>
+          <button id="btn-code" class="btn-icon" title="Toggle Sculta-Pipe Source Drawer (C)">
+            Code
+          </button>
           <button id="btn-blueprint" class="btn-icon" title="Toggle SVG Blueprint (B)">
             Blueprint
           </button>
@@ -122,6 +139,10 @@
                 <span class="exp-ext">.svg</span>
                 <span class="exp-desc">Vector Blueprint</span>
               </button>
+              <button class="dropdown-item" data-export="pdf" role="menuitem" type="button">
+                <span class="exp-ext">.pdf</span>
+                <span class="exp-desc">Vector PDF (sculta)</span>
+              </button>
             </div>
           </div>
           <button id="btn-toggle-panel" class="btn-icon active" title="Toggle Inspector">
@@ -151,6 +172,44 @@
         </div>
         <pre id="error-stderr" class="error-stderr hidden"></pre>
       </div>
+
+      <aside id="code-drawer" class="hidden" aria-label="Sculta-Pipe Source Drawer">
+        <div class="bp-head">
+          <div class="bp-head-left">
+            <span class="section-title">Sculta-Pipe</span>
+            <span id="code-mode-badge" class="bp-badge">READ-ONLY</span>
+            <span id="code-file-label" class="code-file-label">gear-drive.sculta</span>
+          </div>
+          <div class="bp-head-actions">
+            <button id="btn-code-copy" class="btn-ghost" type="button" title="Copy script source">
+              Copy
+            </button>
+            <button
+              id="btn-code-save"
+              class="btn-primary-mini hidden"
+              type="button"
+              title="Save and hot-reload (Ctrl+S)"
+            >
+              Save &amp; Eval
+            </button>
+            <button id="btn-code-close" class="btn-ghost" type="button" aria-label="Close">×</button>
+          </div>
+        </div>
+        <div class="code-body">
+          <pre id="code-gutter" class="code-gutter" aria-hidden="true">1</pre>
+          <textarea
+            id="code-editor"
+            class="code-editor"
+            spellcheck="false"
+            autocapitalize="off"
+            autocomplete="off"
+            readonly
+          ></textarea>
+        </div>
+        <div id="code-foot" class="code-foot">
+          Gallery preview · Copy and run locally with sculta-play --watch
+        </div>
+      </aside>
 
       <aside id="blueprint-drawer" class="hidden" aria-label="SVG Engineering Blueprint">
         <div class="bp-head">
@@ -280,6 +339,7 @@
         <span>Drag: Orbit</span>
         <span>Right-Drag: Pan</span>
         <span>1–6: Views</span>
+        <span>C: Code</span>
         <span>B: Blueprint</span>
         <span>L: Lint</span>
         <span>R: Reset Slice</span>

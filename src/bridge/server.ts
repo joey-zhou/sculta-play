@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,7 +34,41 @@ const EXPORT_CONTENT_TYPES: Record<ExportFormat, string> = {
   step: "application/step",
   glb: "model/gltf-binary",
   svg: "image/svg+xml; charset=utf-8",
+  pdf: "application/pdf",
 };
+
+const MAX_SOURCE_BYTES = 1024 * 1024;
+
+function isLoopbackOrigin(originHeader: string | undefined): boolean {
+  if (!originHeader) return true;
+  try {
+    const parsed = new URL(originHeader);
+    return (
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "[::1]"
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function readRequestBodyUtf8(
+  req: IncomingMessage,
+  maxBytes: number,
+): Promise<string> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.byteLength;
+    if (total > maxBytes) {
+      throw new Error(`Request body exceeds ${maxBytes} bytes limit.`);
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
 
 export interface BridgeServerOptions {
   version: string;
@@ -94,6 +128,7 @@ export async function startBridgeServer(
   });
 
   let seq = 0;
+  let lastSource: string | null = null;
   let lastGood: LastGoodState | null = null;
   let lastError: (EvalFailure & { seq: number; file: string; timestamp: number }) | null = null;
 
@@ -121,7 +156,14 @@ export async function startBridgeServer(
     if (!targetAbs || !targetLabel) return;
     const currentSeq = ++seq;
     const startedTs = Date.now();
+    lastSource = source;
 
+    wsServer.broadcastJson({
+      type: "source",
+      seq: currentSeq,
+      file: targetLabel,
+      source,
+    });
     wsServer.broadcastJson({
       type: "evaluating",
       seq: currentSeq,
@@ -249,6 +291,14 @@ export async function startBridgeServer(
       watchActive: Boolean(options.watch && targetAbs),
       exportFormats: targetAbs ? [...SUPPORTED_EXPORT_FORMATS] : [],
     });
+    if (lastSource !== null && targetLabel) {
+      client.sendJson({
+        type: "source",
+        seq,
+        file: targetLabel,
+        source: lastSource,
+      });
+    }
     if (lastGood) {
       client.sendJson({
         type: "mesh",
@@ -338,26 +388,132 @@ export async function startBridgeServer(
       path.dirname(targetAbs),
     );
     if (!exported.ok) {
-      res.writeHead(422, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ error: exported.summary }));
+      const statusCode = exported.unsupported ? 501 : 422;
+      res.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(
+        JSON.stringify({
+          error: exported.summary,
+          ...(exported.unsupported ? { unsupported: true } : {}),
+        }),
+      );
       return;
     }
     sendArtifact(exported.data);
+  }
+
+  async function handleSourceRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> {
+    if (req.method === "GET" || req.method === "HEAD") {
+      if (!targetAbs || !targetLabel) {
+        res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ error: "No active .sculta file attached." }));
+        return;
+      }
+      const source = lastSource ?? (await readFile(targetAbs, "utf8").catch(() => ""));
+      const payload = JSON.stringify({
+        file: targetLabel,
+        source,
+        writable: options.watch,
+      });
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(req.method === "HEAD" ? undefined : payload);
+      return;
+    }
+
+    if (req.method === "PUT") {
+      // 安全边界：仅 --watch 模式且同源 loopback 请求允许回写目标 .sculta 脚本
+      if (!isLoopbackOrigin(req.headers.origin)) {
+        res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ error: "Cross-origin source writes are blocked." }));
+        return;
+      }
+      if (!options.watch || !targetAbs || !targetLabel) {
+        res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ error: "Editing requires local --watch mode." }));
+        return;
+      }
+
+      let rawBody: string;
+      try {
+        rawBody = await readRequestBodyUtf8(req, MAX_SOURCE_BYTES);
+      } catch (err) {
+        res.writeHead(413, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(
+          JSON.stringify({
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+        return;
+      }
+
+      const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+      let nextSource = rawBody;
+      if (contentType.includes("application/json")) {
+        try {
+          const parsed = JSON.parse(rawBody) as { source?: unknown };
+          if (typeof parsed.source !== "string") {
+            throw new Error("Expected JSON payload with string field `source`.");
+          }
+          nextSource = parsed.source;
+        } catch (err) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(
+            JSON.stringify({
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
+          return;
+        }
+      }
+
+      // 原子替换写入目标脚本，兼容外部编辑器与文件监听器去重
+      const tmpWritePath = path.join(
+        path.dirname(targetAbs),
+        `.${path.basename(targetAbs)}.${process.pid}.tmp`,
+      );
+      try {
+        await writeFile(tmpWritePath, nextSource, "utf8");
+        await rename(tmpWritePath, targetAbs);
+      } catch {
+        await writeFile(targetAbs, nextSource, "utf8");
+      }
+
+      watcher?.triggerNow();
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(JSON.stringify({ ok: true, file: targetLabel, bytes: Buffer.byteLength(nextSource, "utf8") }));
+      return;
+    }
+
+    res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Method Not Allowed");
   }
 
   async function handleHttpRequest(
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<void> {
+    const rawUrl = req.url ?? "/";
+    const [rawPath = "/", queryString = ""] = rawUrl.split("?");
+    const pathname = decodeURIComponent(rawPath);
+
+    if (pathname === "/api/source") {
+      await handleSourceRequest(req, res);
+      return;
+    }
+
     if (req.method !== "GET" && req.method !== "HEAD") {
       res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("Method Not Allowed");
       return;
     }
-
-    const rawUrl = req.url ?? "/";
-    const [rawPath = "/", queryString = ""] = rawUrl.split("?");
-    const pathname = decodeURIComponent(rawPath);
 
     if (pathname === "/api/health") {
       const payload = JSON.stringify({

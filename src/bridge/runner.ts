@@ -52,7 +52,22 @@ export type EvalResult = EvalSuccess | EvalFailure;
 
 export type ExportResult =
   | { ok: true; data: Buffer; evalMs: number }
-  | { ok: false; summary: string; exitCode: number | null; timedOut: boolean };
+  | {
+      ok: false;
+      summary: string;
+      exitCode: number | null;
+      timedOut: boolean;
+      unsupported?: boolean;
+    };
+
+// 识别旧版 sculta 或 npm WASM 封装对 --draw <out>.pdf 不支持的错误，供导出优雅降级提示
+export function isUnsupportedPdfDrawError(output: string): boolean {
+  return (
+    /--draw\s+expects\s+a\s+\.svg/i.test(output) ||
+    /\.pdf[^\r\n]*(?:not supported|unsupported|unknown)/i.test(output) ||
+    /(?:unsupported|unknown)[^\r\n]*(?:\.pdf|pdf)/i.test(output)
+  );
+}
 
 export interface ResolvedExecutable {
   command: string;
@@ -794,7 +809,7 @@ export class ScultaRunner {
     }
   }
 
-  // 隔离调用本机 sculta CLI 导出完整装配体 3mf / stl / step / glb / svg
+  // 隔离调用本机 sculta CLI 导出完整装配体 3mf / stl / step / glb / svg / pdf
   async exportArtifact(
     scriptSource: string,
     format: ExportFormat,
@@ -810,12 +825,13 @@ export class ScultaRunner {
       this.options.scultaArgsPrefix ?? [],
     );
 
+    const drawFlag = format === "svg" || format === "pdf" ? "--draw" : "--out";
     const args: string[] = [
       ...resolved.argsPrefix,
       "eval",
       "--scene",
       "--strict",
-      format === "svg" ? "--draw" : "--out",
+      drawFlag,
       outPath,
       "-",
     ];
@@ -841,8 +857,19 @@ export class ScultaRunner {
         };
       }
       if (res.timedOut || res.exitCode !== 0) {
+        const rawErr = res.stderr.trim() ? res.stderr : res.stdout;
+        if (format === "pdf" && !res.timedOut && isUnsupportedPdfDrawError(rawErr)) {
+          return {
+            ok: false,
+            summary:
+              "Vector PDF export requires native sculta >= v0.4.8 (this sculta binary only supports .svg for --draw). Export .svg instead or upgrade native sculta.",
+            exitCode: res.exitCode,
+            timedOut: false,
+            unsupported: true,
+          };
+        }
         const parsed = parseScultaDiagnostics(
-          res.stderr.trim() ? res.stderr : res.stdout,
+          rawErr,
           res.exitCode,
           res.timedOut,
         );
@@ -854,6 +881,19 @@ export class ScultaRunner {
         };
       }
       const data = await readFile(outPath);
+      if (
+        format === "pdf" &&
+        (data.byteLength < 5 || data.subarray(0, 5).toString("ascii") !== "%PDF-")
+      ) {
+        return {
+          ok: false,
+          summary:
+            "Installed sculta did not emit valid PDF bytes for --draw. Upgrade to native sculta >= v0.4.8 or export .svg instead.",
+          exitCode: res.exitCode,
+          timedOut: false,
+          unsupported: true,
+        };
+      }
       return { ok: true, data, evalMs };
     } catch (err) {
       return {

@@ -14,7 +14,7 @@
 [![Node](https://img.shields.io/badge/Node-%3E%3D22-339933.svg)](https://nodejs.org/)
 [![在线体验](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-GitHub%20Pages-38bdf8.svg)](https://joey-zhou.github.io/sculta-play/)
 
-**▶ [立即打开免安装在线 3D 展厅（GitHub Pages）](https://joey-zhou.github.io/sculta-play/)** — 浏览器直接体验 4 个金属 PBR 机械零件、X/Y/Z 实时剖面切片、矢量三视图蓝图与本地 `.glb` 拖放预览。
+**▶ [立即打开免安装在线 3D 展厅（GitHub Pages）](https://joey-zhou.github.io/sculta-play/)** — 浏览器直接体验 5 个金属 PBR 机械零件（含全新 `sculta v0.4.8` 斜齿轮-锥齿轮传动组件，内置相机、灯光、顶点色与自发光环）、X/Y/Z 实时剖面切片、可折叠 `Sculta-Pipe` 源码抽屉、矢量三视图蓝图与本地 `.glb` 拖放预览。
 
 ![sculta-play 实时金属 PBR 热重载、X/Y/Z 剖面切片、矢量工程蓝图与 3MF 导出演示](./docs/demo.gif)
 
@@ -35,8 +35,9 @@
 | **视觉反馈** | 每次运行输出静态四视图 PNG | **60fps 可旋转 Three.js WebGL2 金属 PBR 工作室**，支持环境反射、线框叠加与标准视角快捷键 |
 | **Agent 联调闭环** | 手动重复执行命令并翻看输出文件 | **`npx sculta-play --watch model.sculta`** 监听脚本保存，`<50ms` 无刷新热替换 3D 网格且保持相机视角不变 |
 | **内部结构与壁厚排查** | 仅文本输出 `section(part, z)` 截面面积 | **实时 X/Y/Z 交互式剖面切片滑块**，拖拽切开零件直观看孔位、筋位、螺纹与薄壁 |
-| **打印与 CAD 导出** | 需手工拼接多组 CLI 导出参数 | **工具栏一键导出**（3D 打印 `.3mf` / `.stl`、参数化 `.step`、`.glb` 与标注尺寸 `.svg` 工程图） |
-| **免安装体验** | 需本地安装配置 CLI | **纯静态 GitHub Pages 在线体验**（支持拖入 `.glb` 预览或连接本地求值桥） |
+| **打印与 CAD 导出** | 需手工拼接多组 CLI 导出参数 | **工具栏一键导出**（3D 打印 `.3mf` / `.stl`、参数化 `.step`、`.glb`、`.svg` 与矢量 `.pdf` 工程图） |
+| **场景节点与材质保真** | 仅基础静态单视图预览 | **自动识别 `.glb` 内嵌 `cameras` 视角切换**、**`KHR_lights_punctual` 工作室 HDRI / 场景原生光开关**，完整渲染 `vertexColors` 与 `emissiveMap` 并彻底回收显存 |
+| **免安装体验** | 需本地安装配置 CLI | **纯静态 GitHub Pages 在线展厅**，支持分屏 `Sculta-Pipe` 源码抽屉（展厅一键复制 / `--watch` 内联编辑保存）与 `.glb` 拖放预览 |
 
 > **独立社区项目与许可声明**：`sculta-play` 是面向 [`wrong-nebula/sculta`](https://github.com/wrong-nebula/sculta) 的独立社区可视化伴生项目（与 Sculta 官方无隶属关系）。`sculta-play` 自身采用 **MIT** 开源许可，构建产物中不捆绑任何 GPL 引擎代码，仅通过独立子进程调用用户本机安装的 `sculta` CLI 产出标准 `.glb`/`.svg` 文件进行实时渲染。
 
@@ -58,16 +59,16 @@ flowchart LR
 
 ---
 
-## 核心特性
+## 核心特性（`v0.2.0`）
 
-- **60fps 金属 PBR 工作室视口**
-  - 内置调校好的 PMREM 工作室环境贴图，精准还原 `Sculta-Pipe` 的 `mat(...)` 金属度与粗糙度，支持硬边线框叠加、自适应 `mm`/`m` 标尺网格、明暗主题与 `1`–`6` / `O` / `F` 标准视角快切。
-- **亚 50ms `--watch` 智能体热重载**
-  - 用 `sculta-play --watch flange.sculta` 盯住 AI 正在改写的脚本：每次保存经 40ms 防抖触发 `shell: false` 隔离求值，经本地 WebSocket 秒推最新 `.glb`，替换 GPU 缓冲同时锁定相机视角与剖切面，报错时保留上一帧有效模型。
+- **60fps 金属 PBR 工作室视口（完整适配 `sculta v0.4.8`）**
+  - 内置 PMREM 工作室环境贴图，精准还原 `Sculta-Pipe` `mat(...)` 金属度/粗糙度、**`vertexColors`（`COLOR_0`）** 与 **`emissiveMap`**；自动挂接 `.glb` 内嵌 **`cameras`**（顶栏下拉切换视角）与 **`KHR_lights_punctual` 灯光**（「工作室 HDRI / 场景原生光」切换开关），热重载时在 `disposal.ts` 中彻底释放几何体、材质、贴图（含 `emissiveMap`）与灯光阴影目标。
+- **亚 50ms `--watch` 智能体热重载与分屏 `Sculta-Pipe` 源码抽屉**
+  - 按 `C` 打开可折叠源码抽屉：展厅模式展示并一键复制当前模型的 `Sculta-Pipe` 源码；本地 `--watch` 模式下支持浏览器内直接微调保存（`Ctrl+S` / **Save & Eval**）触发隔离求值与无刷新热重载，严格锁定相机视角与剖切面。
 - **交互式三维剖面切片与 Lint 诊断浮层**
   - 实时拖动 X/Y/Z 硬件剖切平面并高亮呈现切面几何交线与壁厚跨度，顶栏实时展示可点击的 `sculta inspect --lint` 诊断徽章与明细（`WATER-TIGHT`、`INTERSECTING`、`CONTACT`、`NEAR_GAP`）。
-- **工程蓝图、装配体树与一键导出 / 360° 录制**
-  - 分屏缩放对照 `.svg` 矢量三视图工程图（`B`），通过装配体树单件隐藏、悬停高亮或双击隔离，工具栏一键录制 360° 转盘 `.gif`/`.webm`（`Rec ▾`）或导出 `.3mf`、`.stl`、`.step`、`.glb`、`.svg`。
+- **矢量工程蓝图（`.svg` / `.pdf`）、装配体树与一键导出 / 360° 录制**
+  - 分屏缩放对照 `.svg` 矢量三视图工程图（`B`），支持通过本机子进程调用 `sculta eval --draw <out>.pdf` 导出**矢量 PDF 工程图**（旧版 `sculta` 或 WASM 封装会给出优雅降级提示），并通过装配体树隐藏/高亮/隔离零件、录制 360° 转盘 `.gif`/`.webm`（`Rec ▾`）或导出 `.3mf`、`.stl`、`.step`、`.glb`、`.svg`、`.pdf`。
 
 ---
 
@@ -78,10 +79,10 @@ flowchart LR
 npm i -g sculta-3d   # 或从 wrong-nebula/sculta 安装原生 Rust 二进制
 sculta --version
 
-# 2. 对内置的 4 个实测水密示例脚本启动实时热重载 3D 预览
-npx sculta-play --watch examples/flange.sculta
-# 同目录还内置（均已通过 sculta v0.4.7 水密校验）：
-#   examples/heatsink.sculta | examples/bearing-housing.sculta | examples/valve-block.sculta
+# 2. 对内置的 5 个实测水密示例脚本启动实时热重载 3D 预览
+npx sculta-play --watch examples/gear-drive.sculta
+# 同目录还内置（均已通过 sculta v0.4.7 / v0.4.8 水密校验）：
+#   examples/flange.sculta | examples/heatsink.sculta | examples/bearing-housing.sculta | examples/valve-block.sculta
 
 # 3. 也可零依赖直接启动纯展厅与 .glb 拖放模式
 npx sculta-play
@@ -108,6 +109,7 @@ pnpm run typecheck && pnpm test && pnpm run build
 - [x] **M1 — 60fps PBR 视口、实时剖面切片与 `--watch` 热重载桥**：`127.0.0.1` 本地 HTTP/WS 服务、40ms 防抖监听、`shell: false` + 15s 超时隔离 `sculta` 子进程、二进制 WebSocket `.glb` 推送、PMREM 金属工作室光照、严格显存回收、相机视角保持、X/Y/Z 实时剖面切片与内置 4 零件静态 GitHub Pages 展厅。
 - [x] **M2 — 交互式剖面切片、Lint 浮层与工程蓝图**：实时 X/Y/Z 硬件剖切与几何切面交线高亮、`sculta inspect --lint` 诊断徽章与浮层、可缩放 `.svg` 矢量三视图工程蓝图侧栏及 `.3mf`/`.stl`/`.step`/`.glb`/`.svg` 一键导出。
 - [x] **M3 — 静态 GitHub Pages 展厅、装配体树与 360° 转盘录制**：免安装 GitHub Pages 部署工作流、多零件装配体隐藏/高亮/隔离树、本地 `.glb` 拖放查看及内置零依赖 360° `.gif`/`.webm` 录制器。
+- [x] **v0.2.0 — `sculta v0.4.8` 场景全保真、矢量 PDF 与源码抽屉**：支持 `.glb` 内嵌 `cameras` 视角切换与 `KHR_lights_punctual` 工作室 HDRI / 场景原生光开关、`vertexColors` 与 `emissiveMap` 材质渲染及显存彻底释放、本机 `sculta eval --draw <out>.pdf` 矢量 PDF 导出（含旧版优雅降级提示）、可折叠 `Sculta-Pipe` 源码抽屉（展厅复制 / `--watch` 在线保存热重载）与 `examples/gear-drive.sculta` + 预生成 `public/models/gear-drive.glb`。
 
 ---
 

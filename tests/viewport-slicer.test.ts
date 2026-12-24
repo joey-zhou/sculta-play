@@ -9,6 +9,12 @@ import {
 } from "../src/slicer/index.js";
 import { disposeObject3D } from "../src/viewport/disposal.js";
 import { GALLERY_PRESETS } from "../src/viewport/presets.js";
+import {
+  applyLightingMode,
+  extractEmbeddedCameras,
+  extractEmbeddedLights,
+  normalizeMaterialFidelity,
+} from "../src/viewport/scene-nodes.js";
 
 describe("SectionSlicer plane mathematics & material sync", () => {
   const bounds: SliceBounds = {
@@ -172,9 +178,11 @@ describe("WebGL VRAM disposal hygiene", () => {
     expect(totalTexDisposed).toBe(400);
   });
 
-  it("builds and cleanly disposes all 4 built-in metallic gallery presets", () => {
-    expect(GALLERY_PRESETS).toHaveLength(4);
+  it("builds and cleanly disposes all 5 built-in metallic gallery presets", () => {
+    expect(GALLERY_PRESETS).toHaveLength(5);
+    expect(GALLERY_PRESETS[0]?.id).toBe("gear-drive");
     for (const preset of GALLERY_PRESETS) {
+      expect(preset.sourceCode.length).toBeGreaterThan(20);
       const root = preset.build();
       const box = new THREE.Box3().setFromObject(root);
       expect(box.isEmpty()).toBe(false);
@@ -182,5 +190,107 @@ describe("WebGL VRAM disposal hygiene", () => {
       expect(stats.geometries).toBeGreaterThan(0);
       expect(stats.materials).toBeGreaterThan(0);
     }
+  });
+
+  it("normalizes vertexColors/emissiveMap materials and disposes emissiveMap + embedded light shadows", () => {
+    const group = new THREE.Group();
+
+    const vcGeo = new THREE.BoxGeometry(10, 10, 10);
+    const count = vcGeo.attributes.position.count;
+    vcGeo.setAttribute(
+      "color",
+      new THREE.BufferAttribute(new Float32Array(count * 3).fill(0.8), 3),
+    );
+    const vcMat = new THREE.MeshStandardMaterial({ vertexColors: false });
+    group.add(new THREE.Mesh(vcGeo, vcMat));
+
+    const emissiveTex = new THREE.DataTexture(new Uint8Array([0, 255, 255, 255]), 1, 1);
+    emissiveTex.colorSpace = THREE.NoColorSpace;
+    const emissiveMat = new THREE.MeshStandardMaterial({
+      color: 0x111111,
+      emissive: 0x000000,
+      emissiveIntensity: 0,
+      emissiveMap: emissiveTex,
+    });
+    group.add(new THREE.Mesh(new THREE.BoxGeometry(4, 4, 4), emissiveMat));
+
+    const summary = normalizeMaterialFidelity(group);
+    expect(summary).toEqual({
+      vertexColorMeshes: 1,
+      emissiveMapMaterials: 1,
+      emissiveMaterials: 1,
+    });
+    expect(vcMat.vertexColors).toBe(true);
+    expect(emissiveTex.colorSpace).toBe(THREE.SRGBColorSpace);
+    expect(emissiveMat.emissive.getHex()).toBe(0xffffff);
+    expect(emissiveMat.emissiveIntensity).toBe(1);
+
+    const pointLight = new THREE.PointLight(0xffcc88, 0.25);
+    const fakeShadowMap = { dispose: vi.fn() };
+    (pointLight.shadow as unknown as { map: { dispose: () => void } | null }).map =
+      fakeShadowMap;
+    const lightDisposeSpy = vi.spyOn(pointLight, "dispose");
+    const emissiveTexSpy = vi.spyOn(emissiveTex, "dispose");
+    group.add(pointLight);
+
+    const disposed = disposeObject3D(group);
+    expect(disposed).toEqual({ geometries: 2, materials: 2, textures: 1 });
+    expect(emissiveTexSpy).toHaveBeenCalledTimes(1);
+    expect(fakeShadowMap.dispose).toHaveBeenCalledTimes(1);
+    expect(pointLight.shadow.map).toBeNull();
+    expect(lightDisposeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("extracts embedded glTF cameras/lights and switches studio vs scene lighting safely", () => {
+    const root = new THREE.Group();
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(20, 20, 20),
+      new THREE.MeshStandardMaterial(),
+    );
+    const cam = new THREE.PerspectiveCamera(36, 1.5, 0.01, 100);
+    cam.name = "Hero 3/4";
+    cam.position.set(0, 0, 50);
+    cam.lookAt(0, 0, 0);
+
+    const key = new THREE.PointLight(0xffaa66, 0.4);
+    key.name = "Warm Key";
+    root.add(mesh, cam, key);
+
+    const box = new THREE.Box3().setFromObject(mesh);
+    const cams = extractEmbeddedCameras(root, box);
+    expect(cams).toHaveLength(1);
+    expect(cams[0]).toMatchObject({
+      id: "cam-0",
+      name: "Hero 3/4",
+      type: "perspective",
+      fov: 36,
+    });
+    expect(cams[0]!.target[2]).toBeCloseTo(0, 3);
+
+    const lights = extractEmbeddedLights(root);
+    expect(lights).toHaveLength(1);
+
+    const scene = new THREE.Scene();
+    const studioKey = new THREE.DirectionalLight(0xffffff, 1.5);
+    const studioRim = new THREE.DirectionalLight(0x93c5fd, 0.7);
+    const studioRig = [studioKey, studioRim];
+
+    expect(applyLightingMode("scene", studioRig, scene, lights)).toBe("scene");
+    expect(studioKey.visible).toBe(false);
+    expect(key.visible).toBe(true);
+    expect(scene.environmentIntensity).toBeCloseTo(0.22, 3);
+
+    expect(applyLightingMode("studio", studioRig, scene, lights)).toBe("studio");
+    expect(studioKey.visible).toBe(true);
+    expect(key.visible).toBe(false);
+    expect(scene.environmentIntensity).toBeCloseTo(1.0, 3);
+
+    // 模型无内嵌灯光时请求 scene 自动回落至 studio 避免黑屏
+    expect(applyLightingMode("scene", studioRig, scene, [])).toBe("studio");
+    expect(studioKey.visible).toBe(true);
+
+    disposeObject3D(root);
+    studioKey.dispose();
+    studioRim.dispose();
   });
 });

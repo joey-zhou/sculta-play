@@ -1,10 +1,15 @@
 import * as THREE from "three";
+import { EXAMPLE_SOURCES } from "./example-sources.js";
 
 export interface GalleryPreset {
   id: string;
   name: string;
   subtitle: string;
   materialLabel: string;
+  sourceFile: string;
+  sourceCode: string;
+  /** 可选的预生成 glTF 二进制地址（展厅模式直接载入真实 Sculta 导出的相机/灯光/顶点色） */
+  glbUrl?: string;
   build: () => THREE.Group;
 }
 
@@ -423,12 +428,103 @@ function buildHydraulicManifold(): THREE.Group {
   return group;
 }
 
+// 5. 斜齿轮-锥齿轮传动组件（离线回退几何体；浏览器展厅优先加载预生成的 public/models/gear-drive.glb）
+function buildGearDriveFallback(): THREE.Group {
+  const group = new THREE.Group();
+  group.name = "Helical_Bevel_Gear_Drive";
+
+  const baseMat = new THREE.MeshStandardMaterial({
+    name: "oxide_base",
+    color: 0x2e3847,
+    metalness: 0.84,
+    roughness: 0.34,
+  });
+  const base = new THREE.Mesh(createRingExtrude(30, 10, 6, 0.4), baseMat);
+  base.name = "base";
+  group.add(base);
+
+  const helicalGeo = createRingExtrude(24, 10, 16, 0.3);
+  const pos = helicalGeo.attributes.position;
+  if (pos) {
+    const colors = new Float32Array(pos.count * 3);
+    const low = new THREE.Color(0x5c8fd6);
+    const high = new THREE.Color(0xe6d6b8);
+    const tmp = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      const t = Math.min(1, Math.max(0, pos.getY(i) / 16));
+      tmp.copy(low).lerp(high, t);
+      colors[i * 3] = tmp.r;
+      colors[i * 3 + 1] = tmp.g;
+      colors[i * 3 + 2] = tmp.b;
+    }
+    helicalGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  }
+  const helicalMat = new THREE.MeshStandardMaterial({
+    name: "tempered_steel",
+    vertexColors: true,
+    metalness: 0.92,
+    roughness: 0.22,
+  });
+  const helical = new THREE.Mesh(helicalGeo, helicalMat);
+  helical.name = "helical";
+  helical.position.y = 6;
+  group.add(helical);
+
+  const glowMat = new THREE.MeshStandardMaterial({
+    name: "telemetry_ring",
+    color: 0x1494e6,
+    emissive: 0x2ed1ff,
+    emissiveIntensity: 2.2,
+    metalness: 0.25,
+    roughness: 0.2,
+  });
+  const glow = new THREE.Mesh(createRingExtrude(14.5, 10.2, 2.2, 0.2), glowMat);
+  glow.name = "glow_ring";
+  glow.position.y = 22;
+  group.add(glow);
+
+  const brassMat = new THREE.MeshStandardMaterial({
+    name: "machined_brass",
+    color: 0xe0b85c,
+    metalness: 0.94,
+    roughness: 0.19,
+  });
+  const bevel = new THREE.Mesh(createRingExtrude(18, 6, 5.6, 0.4), brassMat);
+  bevel.name = "bevel";
+  bevel.position.y = 24.2;
+  group.add(bevel);
+
+  const chromeMat = new THREE.MeshStandardMaterial({
+    name: "chrome_shaft",
+    color: 0xe0e8f5,
+    metalness: 0.96,
+    roughness: 0.14,
+  });
+  const shaft = new THREE.Mesh(createRingExtrude(5.8, 2.6, 36, 0.3), chromeMat);
+  shaft.name = "shaft";
+  group.add(shaft);
+
+  return group;
+}
+
 export const GALLERY_PRESETS: readonly GalleryPreset[] = [
+  {
+    id: "gear-drive",
+    name: "Helical-Bevel Gear Drive",
+    subtitle: "60 × 60 × 36 mm · Cams, lights & vcolor",
+    materialLabel: "v0.4.8 Showcase",
+    sourceFile: "gear-drive.sculta",
+    sourceCode: EXAMPLE_SOURCES["gear-drive"]!,
+    glbUrl: "./models/gear-drive.glb",
+    build: buildGearDriveFallback,
+  },
   {
     id: "flange",
     name: "CNC Mounting Flange",
     subtitle: "96 × 64 × 30 mm · 4× M9 bolt holes",
     materialLabel: "Brushed Steel",
+    sourceFile: "flange.sculta",
+    sourceCode: EXAMPLE_SOURCES.flange!,
     build: () => buildMountingFlange(),
   },
   {
@@ -436,6 +532,8 @@ export const GALLERY_PRESETS: readonly GalleryPreset[] = [
     name: "Finned Heatsink",
     subtitle: "84 × 84 × 32 mm · Hollow copper core",
     materialLabel: "Anodized Alu + Copper",
+    sourceFile: "heatsink.sculta",
+    sourceCode: EXAMPLE_SOURCES.heatsink!,
     build: buildAnodizedHeatsink,
   },
   {
@@ -443,6 +541,8 @@ export const GALLERY_PRESETS: readonly GalleryPreset[] = [
     name: "Stepped Bearing Housing",
     subtitle: "76 × 76 × 47 mm · Internal race seat",
     materialLabel: "Satin Titanium",
+    sourceFile: "bearing-housing.sculta",
+    sourceCode: EXAMPLE_SOURCES.housing!,
     build: buildBearingHousing,
   },
   {
@@ -450,6 +550,8 @@ export const GALLERY_PRESETS: readonly GalleryPreset[] = [
     name: "Hydraulic Valve Block",
     subtitle: "88 × 52 × 49 mm · Dual cross-bores",
     materialLabel: "Blasted Alu + Brass",
+    sourceFile: "valve-block.sculta",
+    sourceCode: EXAMPLE_SOURCES.manifold!,
     build: buildHydraulicManifold,
   },
 ];
