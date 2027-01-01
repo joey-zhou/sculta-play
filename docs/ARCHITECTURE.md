@@ -5,9 +5,9 @@
 `sculta-play` is a **zero-backend, browser-rendered 3D visual playground and local hot-reload companion** for [`wrong-nebula/sculta`](https://github.com/wrong-nebula/sculta).
 
 Key architectural principles:
-1. **Strict Subprocess & License Isolation**: `sculta-play` is MIT-licensed and does not statically link or bundle GPL-3.0 `sculta` source/binaries into its distribution. In local `--watch` mode, `sculta-play` spawns the user's installed `sculta` executable as a child process (`sculta eval --strict --out <tmp.glb>`) and streams the resulting standard glTF 2.0 (`.glb`) / SVG artifacts to the browser over `127.0.0.1`.
-2. **Sub-50ms Agent Iteration Loop**: Coding agents write `.sculta` files frequently. Debounced filesystem watching (`~40ms`), temporary atomic artifact writes, and binary WebSocket delivery keep edit-to-frame latency imperceptible while preserving user camera orbit state.
-3. **Game-Grade 60fps PBR Viewport**: Built on Three.js WebGL2 with pre-filtered studio environment maps (`PMREMGenerator`), tone-mapped metallic/roughness rendering, edge-crease highlighting, and hardware clipping planes (`renderer.localClippingEnabled = true`).
+1. **Subprocess & License Isolation**: Upstream [`wrong-nebula/sculta`](https://github.com/wrong-nebula/sculta) switched from GPL-3.0 to **MIT** in **`v0.6.0`** (2026-12-28). `sculta-play` itself is MIT-licensed and continues to spawn the user's installed `sculta` executable as an isolated child process (`sculta eval --strict --out <tmp.glb>`) rather than bundling engine binaries into `dist/`, preserving zero-bundled-binary purity and clean license isolation for legacy GPL-licensed `sculta < v0.6.0` releases.
+2. **Deterministic Diagnostics & Sub-50ms Loop**: Coding agents write `.sculta` files frequently. Debounced filesystem watching (`~40ms`), temporary atomic artifact writes, deterministic **SHA-256** output hashing (`glbSha256` / `X-Content-SHA256`), structured strict-mode boolean error hints (e.g. `SCULTA_BOOLEAN_APPROXIMATE`), and binary WebSocket delivery keep edit-to-frame latency imperceptible while preserving user camera orbit state.
+3. **Studio PBR 60fps Viewport**: Built on Three.js WebGL2 with switchable procedural PMREM environments (**Softbox**, **Room**, **Contrast**), independent radial AO **Ground Contact Shadow** + `ShadowMaterial` floor, tone-mapped metallic/roughness rendering, live parametric gallery controls, edge-crease highlighting, and hardware clipping planes (`renderer.localClippingEnabled = true`).
 4. **100% Self-Contained Build**: Standard TypeScript + Vite + Three.js dependencies resolved exclusively from public npmjs—clone, install, and build with zero private dependencies.
 
 ---
@@ -28,7 +28,7 @@ Key architectural principles:
 
 1. **Agent Saves Script**: An AI coding agent or editor updates `model.sculta`.
 2. **Debounced Subprocess Eval**: `bridge` waits ~40ms for rapid writes to settle, then executes `sculta eval --strict --out <cache>/model.glb --draw <cache>/model.svg` with a bounded timeout and captures JSON diagnostics (`sculta inspect --lint`).
-3. **Atomic Binary Push**: On exit code `0`, `bridge` sends a JSON metadata frame (`{ type: "mesh", evalMs, triCount, lint }`) followed by the raw binary `.glb` payload over WebSocket on `127.0.0.1`. On non-zero exit, it sends a structured error frame without clearing the last valid 3D model.
+3. **Atomic Binary Push**: On exit code `0`, `bridge` sends a JSON metadata frame (`{ type: "mesh", evalMs, glbSha256, triCount, lint }`) followed by the raw binary `.glb` payload over WebSocket on `127.0.0.1`. On non-zero exit, it sends a structured error frame (including error `code` and friendly `hint` when applicable) without clearing the last valid 3D model.
 4. **Zero-Jank Buffer Swap**: `viewport` parses the `.glb` in memory, disposes previous geometries/materials cleanly to prevent GPU VRAM leaks, and mounts the new scene while keeping the exact camera position and clipping-plane offsets intact.
 
 ---

@@ -10,21 +10,29 @@ import {
   exportObjectTo3mf,
   exportObjectToGlb,
   exportObjectToStl,
+  exportShowcasePng,
   generateOrthographicBlueprintSvg,
   recordTurntableGif,
   recordTurntableWebm,
   resolveBridgeWsUrl,
+  SHOWCASE_PNG_HEIGHT,
+  SHOWCASE_PNG_WIDTH,
   triggerBrowserDownload,
   type BridgeConnectionState,
   type ErrorServerMessage,
 } from "./ui/index.js";
 import {
   buildMountingFlange,
+  DEFAULT_PARAMETRIC_STATE,
+  FINISH_THEMES,
   GALLERY_PRESETS,
   StudioViewport,
   type AssemblyPartNode,
   type CameraPresetKey,
+  type EnvPreset,
+  type FinishThemeId,
   type LengthUnit,
+  type ParametricState,
   type ViewportModelStats,
   type ViewportTheme,
 } from "./viewport/index.js";
@@ -48,7 +56,9 @@ const lintPopover = mustGet<HTMLElement>("lint-popover");
 const lintSourceChip = mustGet<HTMLSpanElement>("lint-source-chip");
 const lintFindingsEl = mustGet<HTMLDivElement>("lint-findings");
 const errorBanner = mustGet<HTMLDivElement>("error-banner");
+const errorBadge = mustGet<HTMLSpanElement>("error-badge");
 const errorSummary = mustGet<HTMLSpanElement>("error-summary");
+const errorHint = mustGet<HTMLDivElement>("error-hint");
 const errorStderr = mustGet<HTMLPreElement>("error-stderr");
 const blueprintDrawer = mustGet<HTMLElement>("blueprint-drawer");
 const bpSourceBadge = mustGet<HTMLSpanElement>("bp-source-badge");
@@ -76,9 +86,22 @@ const activeLabel = mustGet<HTMLSpanElement>("active-label");
 const metricTris = mustGet<HTMLSpanElement>("metric-tris");
 const metricFps = mustGet<HTMLSpanElement>("metric-fps");
 const metricBbox = mustGet<HTMLSpanElement>("metric-bbox");
+const metricSha = mustGet<HTMLButtonElement>("metric-sha");
 const metricReloads = mustGet<HTMLSpanElement>("metric-reloads");
 const metricVram = mustGet<HTMLSpanElement>("metric-vram");
 const toastEl = mustGet<HTMLDivElement>("toast");
+const btnContactShadow = mustGet<HTMLButtonElement>("btn-contact-shadow");
+const btnParamReset = mustGet<HTMLButtonElement>("btn-param-reset");
+const finishSwatchesEl = mustGet<HTMLDivElement>("finish-swatches");
+const paramBevel = mustGet<HTMLInputElement>("param-bevel");
+const paramBevelVal = mustGet<HTMLSpanElement>("param-bevel-val");
+const paramBevelNote = mustGet<HTMLDivElement>("param-bevel-note");
+const paramScale = mustGet<HTMLInputElement>("param-scale");
+const paramScaleVal = mustGet<HTMLSpanElement>("param-scale-val");
+const paramMetal = mustGet<HTMLInputElement>("param-metal");
+const paramMetalVal = mustGet<HTMLSpanElement>("param-metal-val");
+const paramRough = mustGet<HTMLInputElement>("param-rough");
+const paramRoughVal = mustGet<HTMLSpanElement>("param-rough-val");
 
 const btnOrtho = mustGet<HTMLButtonElement>("btn-ortho");
 const btnEdges = mustGet<HTMLButtonElement>("btn-edges");
@@ -132,6 +155,9 @@ let currentLintReport: LintReport = {
     },
   ],
 };
+let currentSha256: string | null = null;
+let parametricState: ParametricState = { ...DEFAULT_PARAMETRIC_STATE };
+let bevelRafId: number | null = null;
 let isRecording = false;
 let toastTimer: number | null = null;
 
@@ -539,15 +565,148 @@ function setStatusBadge(state: BridgeConnectionState, label?: string): void {
   }
 }
 
+function updateSha256Ui(hash: string | null): void {
+  currentSha256 = hash;
+  if (hash) {
+    metricSha.textContent = hash.slice(0, 12);
+    metricSha.title = `SHA-256: ${hash} (click to copy)`;
+  } else {
+    metricSha.textContent = "—";
+    metricSha.title = "Deterministic SHA-256 hash appears for .glb / --watch outputs";
+  }
+}
+
+async function computeBufferSha256(buffer: ArrayBuffer): Promise<string | null> {
+  if (!globalThis.crypto?.subtle) return null;
+  try {
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", buffer);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  } catch {
+    return null;
+  }
+}
+
 function showErrorBanner(msg: ErrorServerMessage): void {
+  const first = msg.diagnostics[0];
+  errorBadge.textContent = first?.code || "EVAL ERROR";
   errorSummary.textContent = `${msg.file}: ${msg.summary}`;
+  if (first?.hint) {
+    errorHint.textContent = first.hint;
+    errorHint.classList.remove("hidden");
+  } else {
+    errorHint.textContent = "";
+    errorHint.classList.add("hidden");
+  }
   errorStderr.textContent = msg.rawStderr || msg.summary;
   errorBanner.classList.remove("hidden");
 }
 
 function hideErrorBanner(): void {
   errorBanner.classList.add("hidden");
+  errorHint.classList.add("hidden");
   errorStderr.classList.add("hidden");
+}
+
+function renderFinishSwatches(): void {
+  finishSwatchesEl.innerHTML = "";
+  for (const theme of FINISH_THEMES) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `swatch-btn${parametricState.finish === theme.id ? " active" : ""}`;
+    btn.dataset.finish = theme.id;
+    btn.title = theme.label;
+
+    const dot = document.createElement("span");
+    dot.className = "swatch-dot";
+    dot.style.background = theme.swatch;
+
+    const label = document.createElement("span");
+    label.textContent = theme.label.slice(0, 5);
+
+    btn.append(dot, label);
+    btn.addEventListener("click", () => {
+      parametricState.finish = theme.id as FinishThemeId;
+      if (theme.id === "default") {
+        parametricState.metalnessOverride = null;
+        parametricState.roughnessOverride = null;
+      } else {
+        if (theme.metalness !== null) {
+          parametricState.metalnessOverride = theme.metalness;
+          paramMetal.value = String(Math.round(theme.metalness * 100));
+        }
+        if (theme.roughness !== null) {
+          parametricState.roughnessOverride = theme.roughness;
+          paramRough.value = String(Math.round(theme.roughness * 100));
+        }
+      }
+      syncParametricUi();
+      viewport.applyParametricMaterial(parametricState);
+    });
+    finishSwatchesEl.appendChild(btn);
+  }
+}
+
+function syncParametricUi(): void {
+  const preset = currentPresetId
+    ? GALLERY_PRESETS.find((p) => p.id === currentPresetId) ?? null
+    : null;
+  const bevelSupported = Boolean(preset?.supportsBevel);
+
+  paramBevel.disabled = !bevelSupported;
+  paramBevel.value = String(Math.round(parametricState.bevelScale * 100));
+  paramBevelVal.textContent = `${parametricState.bevelScale.toFixed(2)}×`;
+  paramBevelNote.classList.toggle("hidden", bevelSupported);
+  paramBevelNote.textContent = preset
+    ? "Embedded .glb (fixed bevel)"
+    : "Live bevel applies to gallery CAD presets";
+
+  paramScale.value = String(Math.round(parametricState.modelScale * 100));
+  paramScaleVal.textContent = `${parametricState.modelScale.toFixed(2)}×`;
+
+  paramMetalVal.textContent =
+    parametricState.metalnessOverride === null
+      ? "Auto"
+      : `${Math.round(parametricState.metalnessOverride * 100)}%`;
+  paramRoughVal.textContent =
+    parametricState.roughnessOverride === null
+      ? "Auto"
+      : `${Math.round(parametricState.roughnessOverride * 100)}%`;
+
+  for (const btn of finishSwatchesEl.querySelectorAll<HTMLButtonElement>("[data-finish]")) {
+    btn.classList.toggle("active", btn.dataset.finish === parametricState.finish);
+  }
+}
+
+function resetParametricState(rebuildIfNeeded = false): void {
+  const hadBevelEdit = parametricState.bevelScale !== 1;
+  parametricState = { ...DEFAULT_PARAMETRIC_STATE };
+  syncParametricUi();
+  if (rebuildIfNeeded && hadBevelEdit && currentPresetId) {
+    rebuildActivePresetGeometry();
+    return;
+  }
+  const stats = viewport.setModelScale(1);
+  viewport.applyParametricMaterial(parametricState);
+  if (stats) updateStatsUi(stats);
+}
+
+function rebuildActivePresetGeometry(): void {
+  if (!currentPresetId) return;
+  const preset = GALLERY_PRESETS.find((p) => p.id === currentPresetId);
+  if (!preset || !preset.supportsBevel) return;
+  const root = preset.build({ bevelScale: parametricState.bevelScale });
+  const mounted = viewport.mountObject(root, {
+    preserveCamera: true,
+    label: preset.name,
+  });
+  const scaled =
+    parametricState.modelScale !== 1
+      ? viewport.setModelScale(parametricState.modelScale) ?? mounted
+      : mounted;
+  viewport.applyParametricMaterial(parametricState);
+  updateStatsUi(scaled);
 }
 
 function renderPresets(): void {
@@ -575,6 +734,9 @@ function loadPreset(presetId: string, preserveCamera = false): void {
   const token = ++loadToken;
   currentPresetId = preset.id;
   bridgeSvgContent = null;
+  parametricState = { ...DEFAULT_PARAMETRIC_STATE };
+  updateSha256Ui(null);
+  syncParametricUi();
   hideErrorBanner();
 
   const applyGalleryLint = (note: string, code = "WATER-TIGHT") => {
@@ -619,12 +781,16 @@ function loadPreset(presetId: string, preserveCamera = false): void {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.arrayBuffer();
       })
-      .then((buf) => {
+      .then(async (buf) => {
         if (token !== loadToken) return null;
-        return viewport.loadGlbBuffer(buf, {
+        const hashPromise = computeBufferSha256(buf.slice(0));
+        const stats = await viewport.loadGlbBuffer(buf, {
           preserveCamera,
           label: preset.name,
         });
+        const hash = await hashPromise;
+        if (token === loadToken) updateSha256Ui(hash);
+        return stats;
       })
       .then((stats) => {
         if (!stats || token !== loadToken) return;
@@ -663,13 +829,17 @@ async function loadLocalGlbFile(file: File): Promise<void> {
   try {
     loadToken += 1;
     const buffer = await file.arrayBuffer();
+    const hashPromise = computeBufferSha256(buffer.slice(0));
     currentPresetId = null;
     bridgeSvgContent = null;
+    parametricState = { ...DEFAULT_PARAMETRIC_STATE };
+    syncParametricUi();
     hideErrorBanner();
     const stats = await viewport.loadGlbBuffer(buffer, {
       preserveCamera: false,
       label: file.name,
     });
+    updateSha256Ui(await hashPromise);
     updateLintUi(
       {
         status: "WATER-TIGHT",
@@ -705,9 +875,34 @@ async function loadLocalGlbFile(file: File): Promise<void> {
   }
 }
 
-async function handleExport(format: ExportFormat): Promise<void> {
+async function handleExport(format: ExportFormat | "png"): Promise<void> {
   const baseName = sanitizeBaseName(lastModelStats?.label ?? "sculta-model");
   const fileName = `${baseName}.${format}`;
+
+  if (format === "png") {
+    try {
+      const subtitle = lastModelStats
+        ? `${formatBbox(lastModelStats.bboxSize)} · sculta-play v0.3.0`
+        : "sculta-play v0.3.0";
+      const pngBytes = await exportShowcasePng(
+        (w, h) => viewport.captureFrame(w, h),
+        {
+          width: SHOWCASE_PNG_WIDTH,
+          height: SHOWCASE_PNG_HEIGHT,
+          title: lastModelStats?.label ?? baseName,
+          subtitle,
+          theme: currentTheme,
+          showBadge: true,
+        },
+      );
+      const coverName = `${baseName}-${SHOWCASE_PNG_WIDTH}x${SHOWCASE_PNG_HEIGHT}.png`;
+      triggerBrowserDownload(pngBytes, coverName, "image/png");
+      showToast(`Exported ${coverName} (${formatBytes(pngBytes.byteLength)})`);
+    } catch (err) {
+      showToast(`PNG export failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return;
+  }
 
   // --watch 模式下优先向本机 sculta 桥请求原生高精度导出（含解析 B-Rep .step / sculta draw .svg）
   if (bridgeHasScript && currentPresetId === null) {
@@ -761,11 +956,15 @@ async function handleExport(format: ExportFormat): Promise<void> {
       triggerBrowserDownload(bytes, fileName, "model/3mf");
       showToast(`Exported ${fileName} (${formatBytes(bytes.byteLength)})`);
     } else if (format === "stl") {
-      const bytes = exportObjectToStl(model);
+      const bytes = exportObjectToStl(model, {
+        scaleToMm: viewport.getMmPerUnit(),
+        zUp: true,
+        onlyVisible: true,
+      });
       triggerBrowserDownload(bytes, fileName, "model/stl");
       showToast(`Exported ${fileName} (${formatBytes(bytes.byteLength)})`);
     } else if (format === "glb") {
-      const bytes = await exportObjectToGlb(model);
+      const bytes = await exportObjectToGlb(model, { onlyVisible: true });
       triggerBrowserDownload(bytes, fileName, "model/gltf-binary");
       showToast(`Exported ${fileName} (${formatBytes(bytes.byteLength)})`);
     } else if (format === "svg") {
@@ -808,6 +1007,66 @@ btnSlicerContour.addEventListener("click", () => {
 });
 
 btnSlicerReset.addEventListener("click", () => viewport.resetSlicer());
+
+// 绑定 Studio Softbox 环境预设、地面接触阴影与实时参数面板
+renderFinishSwatches();
+syncParametricUi();
+
+for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-env]")) {
+  btn.addEventListener("click", () => {
+    const preset = btn.dataset.env as EnvPreset | undefined;
+    if (!preset) return;
+    viewport.setEnvironmentPreset(preset);
+    for (const other of document.querySelectorAll<HTMLButtonElement>("[data-env]")) {
+      other.classList.toggle("active", other === btn);
+    }
+  });
+}
+
+let contactShadowActive = true;
+btnContactShadow.addEventListener("click", () => {
+  contactShadowActive = viewport.setContactShadow(!contactShadowActive);
+  btnContactShadow.classList.toggle("active", contactShadowActive);
+});
+
+btnParamReset.addEventListener("click", () => resetParametricState(true));
+
+paramBevel.addEventListener("input", () => {
+  parametricState.bevelScale = Number(paramBevel.value) / 100;
+  paramBevelVal.textContent = `${parametricState.bevelScale.toFixed(2)}×`;
+  if (bevelRafId !== null) return;
+  bevelRafId = window.requestAnimationFrame(() => {
+    bevelRafId = null;
+    rebuildActivePresetGeometry();
+  });
+});
+
+paramScale.addEventListener("input", () => {
+  parametricState.modelScale = Number(paramScale.value) / 100;
+  paramScaleVal.textContent = `${parametricState.modelScale.toFixed(2)}×`;
+  const stats = viewport.setModelScale(parametricState.modelScale);
+  if (stats) updateStatsUi(stats);
+});
+
+paramMetal.addEventListener("input", () => {
+  parametricState.metalnessOverride = Number(paramMetal.value) / 100;
+  syncParametricUi();
+  viewport.applyParametricMaterial(parametricState);
+});
+
+paramRough.addEventListener("input", () => {
+  parametricState.roughnessOverride = Number(paramRough.value) / 100;
+  syncParametricUi();
+  viewport.applyParametricMaterial(parametricState);
+});
+
+metricSha.addEventListener("click", () => {
+  if (!currentSha256) return;
+  void navigator.clipboard
+    .writeText(currentSha256)
+    .then(() => showToast(`Copied SHA-256: ${currentSha256!.slice(0, 12)}…`))
+    .catch(() => showToast(`SHA-256: ${currentSha256}`));
+});
 
 // 绑定 Lint 浮层与蓝图抽屉
 lintPill.addEventListener("click", () => {
@@ -1007,7 +1266,7 @@ btnExportMenu.addEventListener("click", (e) => {
 
 for (const item of exportMenu.querySelectorAll<HTMLButtonElement>("[data-export]")) {
   item.addEventListener("click", () => {
-    const fmt = item.dataset.export as ExportFormat | undefined;
+    const fmt = item.dataset.export as ExportFormat | "png" | undefined;
     closeExportMenu();
     if (fmt) void handleExport(fmt);
   });
@@ -1211,9 +1470,12 @@ if (wsUrl) {
       hideErrorBanner();
       currentPresetId = null;
       bridgeHasScript = true;
+      parametricState = { ...DEFAULT_PARAMETRIC_STATE };
+      syncParametricUi();
       renderPresets();
       evalPill.classList.remove("hidden");
       evalMsEl.textContent = `${meta.evalMs.toFixed(1)} ms`;
+      updateSha256Ui(meta.glbSha256 ?? null);
       updateLintUi(meta.lintReport, `sculta · ${meta.file}`);
       setStatusBadge("connected", `WATCH · ${meta.file}`);
 
@@ -1222,7 +1484,10 @@ if (wsUrl) {
           preserveCamera: true,
           label: meta.file,
         })
-        .then((stats) => {
+        .then(async (stats) => {
+          if (!meta.glbSha256) {
+            updateSha256Ui(await computeBufferSha256(glbBuffer.slice(0)));
+          }
           updateStatsUi(stats);
           updateCodeDrawerState();
         })

@@ -1,10 +1,16 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { SectionSlicer, type AxisSliceState, type SliceAxis, type SlicerState } from "../slicer/slicer.js";
 import { disposeObject3D, type DisposalStats } from "./disposal.js";
+import { bakeEnvironmentTexture, type EnvPreset } from "./environment.js";
+import {
+  clampParam,
+  resolveParametricMaterial,
+  type MaterialBaseline,
+  type ParametricState,
+} from "./parametric.js";
 import {
   applyLightingMode,
   extractEmbeddedCameras,
@@ -80,6 +86,7 @@ const THEME_PALETTE: Record<
     gridMinor: number;
     edgeColor: number;
     shadowOpacity: number;
+    contactOpacity: number;
   }
 > = {
   dark: {
@@ -87,16 +94,39 @@ const THEME_PALETTE: Record<
     gridMajor: 0x334155,
     gridMinor: 0x1e293b,
     edgeColor: 0x94a3b8,
-    shadowOpacity: 0.34,
+    shadowOpacity: 0.38,
+    contactOpacity: 0.56,
   },
   light: {
     bg: 0xedf1f5,
     gridMajor: 0x94a3b8,
     gridMinor: 0xcbd5e1,
     edgeColor: 0x1e293b,
-    shadowOpacity: 0.16,
+    shadowOpacity: 0.18,
+    contactOpacity: 0.34,
   },
 };
+
+function createContactShadowTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const half = size / 2;
+    const grad = ctx.createRadialGradient(half, half, size * 0.08, half, half, half);
+    grad.addColorStop(0.0, "rgba(0, 0, 0, 0.78)");
+    grad.addColorStop(0.45, "rgba(0, 0, 0, 0.34)");
+    grad.addColorStop(0.75, "rgba(0, 0, 0, 0.08)");
+    grad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
 
 export class StudioViewport {
   private readonly container: HTMLElement;
@@ -106,7 +136,8 @@ export class StudioViewport {
   private readonly orthoCamera: THREE.OrthographicCamera;
   private activeCamera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
   private controls: OrbitControls;
-  private readonly envRT: THREE.WebGLRenderTarget;
+  private envRT: THREE.WebGLRenderTarget;
+  private envPreset: EnvPreset = "softbox";
   private readonly loader = new GLTFLoader();
   private readonly slicer: SectionSlicer;
 
@@ -116,6 +147,12 @@ export class StudioViewport {
   private readonly rimLight: THREE.DirectionalLight;
   private readonly shadowFloor: THREE.Mesh;
   private readonly shadowMat: THREE.ShadowMaterial;
+  private readonly contactShadowMesh: THREE.Mesh;
+  private readonly contactShadowMat: THREE.MeshBasicMaterial;
+  private readonly contactShadowTex: THREE.CanvasTexture;
+  private contactShadowEnabled = true;
+  private baseModelScale = new THREE.Vector3(1, 1, 1);
+  private materialBaselines = new WeakMap<THREE.Material, MaterialBaseline>();
   private gridGroup: THREE.Group | null = null;
   private currentModel: THREE.Object3D | null = null;
   private edgeOverlay: THREE.Group | null = null;
@@ -189,13 +226,9 @@ export class StudioViewport {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(THEME_PALETTE[this.theme].bg);
 
-    // 程序化工作室 HDRI 反射贴图：零外部资源文件即可精确呈现拉丝钢与阳极铝金属光泽
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const roomEnv = new RoomEnvironment();
-    this.envRT = pmrem.fromScene(roomEnv, 0.04);
+    // 默认采用 Studio Softbox 柔光箱反射预设，支持运行时无泄漏切换 Room / Contrast
+    this.envRT = bakeEnvironmentTexture(this.renderer, this.envPreset);
     this.scene.environment = this.envRT.texture;
-    roomEnv.dispose();
-    pmrem.dispose();
 
     // 三点工业摄影棚布光：主光投影 + 冷色轮廓补光 + 底部漫反射
     this.hemiLight = new THREE.HemisphereLight(0xf1f5f9, 0x1e293b, 0.45);
@@ -246,6 +279,20 @@ export class StudioViewport {
     this.shadowFloor.scale.set(2000, 1, 2000);
     this.shadowFloor.position.y = -0.05;
     this.scene.add(this.shadowFloor);
+
+    // 地面柔化接触阴影（AO 渐变贴片），与网格开关解耦，关闭网格时仍保持物体落地质感
+    this.contactShadowTex = createContactShadowTexture();
+    this.contactShadowMat = new THREE.MeshBasicMaterial({
+      map: this.contactShadowTex,
+      transparent: true,
+      opacity: THEME_PALETTE[this.theme].contactOpacity,
+      depthWrite: false,
+    });
+    const aoGeo = new THREE.PlaneGeometry(1, 1);
+    aoGeo.rotateX(-Math.PI / 2);
+    this.contactShadowMesh = new THREE.Mesh(aoGeo, this.contactShadowMat);
+    this.contactShadowMesh.renderOrder = -1;
+    this.scene.add(this.contactShadowMesh);
 
     this.modelAnchor.name = "ModelAnchor";
     this.scene.add(this.modelAnchor);
@@ -485,6 +532,8 @@ export class StudioViewport {
     });
 
     this.materialFidelity = normalizeMaterialFidelity(root);
+    this.baseModelScale.copy(root.scale);
+    this.captureMaterialBaselines(root);
     this.currentModel = root;
     this.currentLabel = options?.label ?? "Model";
     this.modelAnchor.add(root);
@@ -624,12 +673,122 @@ export class StudioViewport {
     return this.showEdges;
   }
 
+  getEnvironmentPreset(): EnvPreset {
+    return this.envPreset;
+  }
+
+  setEnvironmentPreset(preset: EnvPreset): EnvPreset {
+    if (this.envPreset === preset) return this.envPreset;
+    const nextRT = bakeEnvironmentTexture(this.renderer, preset);
+    const prevRT = this.envRT;
+    this.envRT = nextRT;
+    this.envPreset = preset;
+    this.scene.environment = nextRT.texture;
+    prevRT.dispose();
+    return this.envPreset;
+  }
+
+  isContactShadowEnabled(): boolean {
+    return this.contactShadowEnabled;
+  }
+
+  setContactShadow(enabled: boolean): boolean {
+    this.contactShadowEnabled = enabled;
+    this.shadowFloor.visible = enabled;
+    this.contactShadowMesh.visible = enabled;
+    return this.contactShadowEnabled;
+  }
+
+  setModelScale(scale: number): ViewportModelStats | null {
+    if (!this.currentModel) return null;
+    const clamped = clampParam(scale, 0.5, 1.8, 1);
+    this.currentModel.scale.copy(this.baseModelScale).multiplyScalar(clamped);
+    this.modelAnchor.updateMatrixWorld(true);
+
+    const box = new THREE.Box3().setFromObject(this.currentModel);
+    if (!box.isEmpty()) {
+      this.currentBox.copy(box);
+      this.slicer.setBoundsFromBox(box);
+      this.syncLightingAndFloor(box);
+      this.rebuildGrid();
+    }
+    this.rebuildOverlayTransforms();
+    this.syncSlicingOnCurrentModel();
+    return this.collectStats({ geometries: 0, materials: 0, textures: 0 });
+  }
+
+  applyParametricMaterial(
+    state: Pick<ParametricState, "finish" | "metalnessOverride" | "roughnessOverride">,
+  ): void {
+    if (!this.currentModel) return;
+    this.currentModel.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
+        const baseline = this.materialBaselines.get(mat);
+        if (!baseline) continue;
+        const resolved = resolveParametricMaterial(baseline, state);
+        mat.color.setHex(resolved.colorHex);
+        mat.metalness = resolved.metalness;
+        mat.roughness = resolved.roughness;
+        if (mat.vertexColors !== resolved.vertexColors) {
+          mat.vertexColors = resolved.vertexColors;
+          mat.needsUpdate = true;
+        }
+      }
+    });
+  }
+
+  // 在当前 WebGL2 上下文中同步渲染指定分辨率无 UI 画面（如 1270×760 Product Hunt 封面）
+  captureFrame(width: number, height: number): HTMLCanvasElement {
+    const out = document.createElement("canvas");
+    out.width = width;
+    out.height = height;
+    const ctx = out.getContext("2d");
+    if (!ctx) {
+      throw new Error("Unable to allocate 2D canvas for showcase snapshot.");
+    }
+
+    const prevSize = this.renderer.getSize(new THREE.Vector2());
+    const prevDpr = this.renderer.getPixelRatio();
+    const prevPerspAspect = this.perspCamera.aspect;
+    const prevOrthoLeft = this.orthoCamera.left;
+    const prevOrthoRight = this.orthoCamera.right;
+    const prevOrthoHeight = this.orthoCamera.top - this.orthoCamera.bottom;
+
+    try {
+      const targetAspect = width / height;
+      this.renderer.setPixelRatio(1);
+      this.renderer.setSize(width, height, false);
+      this.perspCamera.aspect = targetAspect;
+      this.perspCamera.updateProjectionMatrix();
+      this.orthoCamera.left = (-prevOrthoHeight * targetAspect) / 2;
+      this.orthoCamera.right = (prevOrthoHeight * targetAspect) / 2;
+      this.orthoCamera.updateProjectionMatrix();
+
+      this.controls.update();
+      this.renderer.render(this.scene, this.activeCamera);
+      ctx.drawImage(this.renderer.domElement, 0, 0, width, height);
+    } finally {
+      this.renderer.setPixelRatio(prevDpr);
+      this.renderer.setSize(Math.max(prevSize.x, 1), Math.max(prevSize.y, 1), false);
+      this.perspCamera.aspect = prevPerspAspect;
+      this.perspCamera.updateProjectionMatrix();
+      this.orthoCamera.left = prevOrthoLeft;
+      this.orthoCamera.right = prevOrthoRight;
+      this.orthoCamera.updateProjectionMatrix();
+      this.renderer.render(this.scene, this.activeCamera);
+    }
+
+    return out;
+  }
+
   setShowGrid(enabled: boolean): boolean {
     this.showGrid = enabled;
     if (this.gridGroup) {
       this.gridGroup.visible = enabled;
     }
-    this.shadowFloor.visible = enabled;
     return this.showGrid;
   }
 
@@ -643,6 +802,7 @@ export class StudioViewport {
     const palette = THEME_PALETTE[theme];
     this.scene.background = new THREE.Color(palette.bg);
     this.shadowMat.opacity = palette.shadowOpacity;
+    this.contactShadowMat.opacity = palette.contactOpacity;
     this.rebuildGrid();
     this.updateEdgeColor();
     return this.theme;
@@ -710,6 +870,9 @@ export class StudioViewport {
     this.slicer.dispose();
     this.shadowFloor.geometry.dispose();
     this.shadowMat.dispose();
+    this.contactShadowMesh.geometry.dispose();
+    this.contactShadowMat.dispose();
+    this.contactShadowTex.dispose();
     this.controls.dispose();
     this.envRT.dispose();
     this.renderer.dispose();
@@ -948,6 +1111,43 @@ export class StudioViewport {
     return maxDim < 5 ? 1000 : 1;
   }
 
+  private captureMaterialBaselines(root: THREE.Object3D): void {
+    this.materialBaselines = new WeakMap();
+    root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
+        if (this.materialBaselines.has(mat)) continue;
+        const isEmissive =
+          Boolean(mat.emissiveMap) ||
+          ((mat.emissive.r > 0 || mat.emissive.g > 0 || mat.emissive.b > 0) &&
+            mat.emissiveIntensity > 0);
+        this.materialBaselines.set(mat, {
+          colorHex: mat.color.getHex(),
+          metalness: mat.metalness,
+          roughness: mat.roughness,
+          vertexColors: mat.vertexColors,
+          isEmissive,
+        });
+      }
+    });
+  }
+
+  private rebuildOverlayTransforms(): void {
+    if (!this.currentModel) return;
+    this.currentModel.updateMatrixWorld(true);
+    const rootInverse = this.modelAnchor.matrixWorld.clone().invert();
+    for (const entry of this.partEntries) {
+      const relMatrix = rootInverse.clone().multiply(entry.mesh.matrixWorld);
+      for (const overlayObj of [entry.edgeLine, entry.interiorMesh, entry.highlightMesh]) {
+        overlayObj.matrixAutoUpdate = false;
+        overlayObj.matrix.copy(relMatrix);
+        overlayObj.matrixWorldNeedsUpdate = true;
+      }
+    }
+  }
+
   private syncLightingAndFloor(box: THREE.Box3): void {
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
@@ -955,6 +1155,13 @@ export class StudioViewport {
 
     this.shadowFloor.scale.set(radius * 36, 1, radius * 36);
     this.shadowFloor.position.set(center.x, box.min.y - radius * 0.0015, center.z);
+    this.shadowFloor.visible = this.contactShadowEnabled;
+
+    const aoSpanX = Math.max(size.x * 1.48, radius * 1.4);
+    const aoSpanZ = Math.max(size.z * 1.48, radius * 1.4);
+    this.contactShadowMesh.scale.set(aoSpanX, 1, aoSpanZ);
+    this.contactShadowMesh.position.set(center.x, box.min.y - radius * 0.001, center.z);
+    this.contactShadowMesh.visible = this.contactShadowEnabled;
 
     this.keyLight.position.set(
       center.x + radius * 2.1,

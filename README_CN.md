@@ -14,7 +14,7 @@
 [![Node](https://img.shields.io/badge/Node-%3E%3D22-339933.svg)](https://nodejs.org/)
 [![在线体验](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-GitHub%20Pages-38bdf8.svg)](https://joey-zhou.github.io/sculta-play/)
 
-**▶ [立即打开免安装在线 3D 展厅（GitHub Pages）](https://joey-zhou.github.io/sculta-play/)** — 浏览器直接体验 5 个金属 PBR 机械零件（含全新 `sculta v0.4.8` 斜齿轮-锥齿轮传动组件，内置相机、灯光、顶点色与自发光环）、X/Y/Z 实时剖面切片、可折叠 `Sculta-Pipe` 源码抽屉、矢量三视图蓝图与本地 `.glb` 拖放预览。
+**▶ [立即打开免安装在线 3D 展厅（GitHub Pages）](https://joey-zhou.github.io/sculta-play/)** — 浏览器直接体验 5 个金属 PBR 机械零件，内置 **Studio Softbox 柔光箱反射**、地面接触阴影、实时倒角/缩放/材质参数面板、X/Y/Z 实时剖面切片、`Sculta-Pipe` 源码抽屉、矢量三视图蓝图与一键 **`1270×760` 高清展厅 PNG** 封面导出（构建产物采用相对路径 `./assets/...`，可直接部署至 GitHub Pages 与 Hugging Face Static Space 如 `zzq980308/sculta-play`）。
 
 ![sculta-play 实时金属 PBR 热重载、X/Y/Z 剖面切片、矢量工程蓝图与 3MF 导出演示](./docs/demo.gif)
 
@@ -35,11 +35,11 @@
 | **视觉反馈** | 每次运行输出静态四视图 PNG | **60fps 可旋转 Three.js WebGL2 金属 PBR 工作室**，支持环境反射、线框叠加与标准视角快捷键 |
 | **Agent 联调闭环** | 手动重复执行命令并翻看输出文件 | **`npx sculta-play --watch model.sculta`** 监听脚本保存，`<50ms` 无刷新热替换 3D 网格且保持相机视角不变 |
 | **内部结构与壁厚排查** | 仅文本输出 `section(part, z)` 截面面积 | **实时 X/Y/Z 交互式剖面切片滑块**，拖拽切开零件直观看孔位、筋位、螺纹与薄壁 |
-| **打印与 CAD 导出** | 需手工拼接多组 CLI 导出参数 | **工具栏一键导出**（3D 打印 `.3mf` / `.stl`、参数化 `.step`、`.glb`、`.svg` 与矢量 `.pdf` 工程图） |
-| **场景节点与材质保真** | 仅基础静态单视图预览 | **自动识别 `.glb` 内嵌 `cameras` 视角切换**、**`KHR_lights_punctual` 工作室 HDRI / 场景原生光开关**，完整渲染 `vertexColors` 与 `emissiveMap` 并彻底回收显存 |
-| **免安装体验** | 需本地安装配置 CLI | **纯静态 GitHub Pages 在线展厅**，支持分屏 `Sculta-Pipe` 源码抽屉（展厅一键复制 / `--watch` 内联编辑保存）与 `.glb` 拖放预览 |
+| **打印与 CAD 导出** | 需手工拼接多组 CLI 导出参数 | **工具栏一键导出**（`1270×760` 展厅封面 `.png`、Z-up 毫米 `.3mf`/`.stl`、`.step`、可见零件过滤 `.glb`、`.svg` 与矢量 `.pdf` 工程图） |
+| **场景节点与材质保真** | 仅基础静态单视图预览 | **Softbox / Room / Contrast** 环境光预设、**地面接触阴影**独立开关、内嵌 `cameras` 与 `KHR_lights_punctual`、顶点色/自发光贴图与确定性 **SHA-256** 哈希 |
+| **免安装体验** | 需本地安装配置 CLI | **纯静态 GitHub Pages / HF Static Space 展厅**，支持实时倒角/缩放/配色/金属度/粗糙度调参、分屏源码抽屉与 `.glb` 拖放预览 |
 
-> **独立社区项目与许可声明**：`sculta-play` 是面向 [`wrong-nebula/sculta`](https://github.com/wrong-nebula/sculta) 的独立社区可视化伴生项目（与 Sculta 官方无隶属关系）。`sculta-play` 自身采用 **MIT** 开源许可，构建产物中不捆绑任何 GPL 引擎代码，仅通过独立子进程调用用户本机安装的 `sculta` CLI 产出标准 `.glb`/`.svg` 文件进行实时渲染。
+> **独立社区项目与许可声明**：`sculta-play` 是面向 [`wrong-nebula/sculta`](https://github.com/wrong-nebula/sculta) 的独立社区可视化伴生项目（与 Sculta 官方无隶属关系）。上游 `wrong-nebula/sculta` 已自 **`v0.6.0`**（2026-12-28）起正式由 GPL-3.0 切换为 **MIT** 开源协议。`sculta-play` 自身采用 **MIT** 许可，构建产物不捆绑引擎二进制，并继续以独立子进程（`shell: false`）方式调用用户本机安装的 `sculta` CLI，从而同时保持零捆绑纯净度并兼容旧版 GPL 许可的 `sculta < v0.6.0`。
 
 ---
 
@@ -59,16 +59,19 @@ flowchart LR
 
 ---
 
-## 核心特性（`v0.2.0`）
+## 核心特性（`v0.3.0`）
 
-- **60fps 金属 PBR 工作室视口（完整适配 `sculta v0.4.8`）**
-  - 内置 PMREM 工作室环境贴图，精准还原 `Sculta-Pipe` `mat(...)` 金属度/粗糙度、**`vertexColors`（`COLOR_0`）** 与 **`emissiveMap`**；自动挂接 `.glb` 内嵌 **`cameras`**（顶栏下拉切换视角）与 **`KHR_lights_punctual` 灯光**（「工作室 HDRI / 场景原生光」切换开关），热重载时在 `disposal.ts` 中彻底释放几何体、材质、贴图（含 `emissiveMap`）与灯光阴影目标。
-- **亚 50ms `--watch` 智能体热重载与分屏 `Sculta-Pipe` 源码抽屉**
-  - 按 `C` 打开可折叠源码抽屉：展厅模式展示并一键复制当前模型的 `Sculta-Pipe` 源码；本地 `--watch` 模式下支持浏览器内直接微调保存（`Ctrl+S` / **Save & Eval**）触发隔离求值与无刷新热重载，严格锁定相机视角与剖切面。
-- **交互式三维剖面切片与 Lint 诊断浮层**
-  - 实时拖动 X/Y/Z 硬件剖切平面并高亮呈现切面几何交线与壁厚跨度，顶栏实时展示可点击的 `sculta inspect --lint` 诊断徽章与明细（`WATER-TIGHT`、`INTERSECTING`、`CONTACT`、`NEAR_GAP`）。
-- **矢量工程蓝图（`.svg` / `.pdf`）、装配体树与一键导出 / 360° 录制**
-  - 分屏缩放对照 `.svg` 矢量三视图工程图（`B`），支持通过本机子进程调用 `sculta eval --draw <out>.pdf` 导出**矢量 PDF 工程图**（旧版 `sculta` 或 WASM 封装会给出优雅降级提示），并通过装配体树隐藏/高亮/隔离零件、录制 360° 转盘 `.gif`/`.webm`（`Rec ▾`）或导出 `.3mf`、`.stl`、`.step`、`.glb`、`.svg`、`.pdf`。
+- **Studio Softbox 柔光箱环境预设与地面接触阴影（对齐 `sculta v0.5.1` 质感）**
+  - 内置程序化 **Softbox**（默认）、**Room** 与 **Contrast** 三套 PMREM 环境反射预设，切换时彻底释放旧贴图零泄漏；新增独立的**地面接触阴影**（径向 AO 接触贴片 + 柔和方向阴影地面）开关，与网格开关解耦，关网格拍大片依然稳重落地。
+  - 完整还原 `sculta` glTF 场景节点：`vertexColors`（`COLOR_0`）、`emissiveMap`、内嵌 `cameras` 下拉切换及 `KHR_lights_punctual`「工作室 HDRI / 场景原生光」开关，热重载时彻底回收全部显存。
+- **确定性 SHA-256 输出指纹与严格模式布尔错误提示（对齐 `sculta v0.6.0`）**
+  - 在 Telemetry 面板展示模型确定性 **SHA-256** 哈希并支持一键复制（`--watch` 直取桥接计算的 `glbSha256` / `X-Content-SHA256` 响应头，展厅及拖放 `.glb` 自动使用 WebCrypto 计算）。
+  - 自动解析并结构化呈现严格模式布尔与确定性错误码（如 `SCULTA_BOOLEAN_APPROXIMATE`、`SCULTA_BOOLEAN_FAILED`、`SCULTA_NON_MANIFOLD`、`SCULTA_DETERMINISM_MISMATCH`）的友好排障建议。
+- **浏览器静态展厅实时参数编辑与 `1270×760` 封面 PNG 导出**
+  - 无需后端即可实时调节**配色主题**（`Native` / `Steel` / `Titanium` / `Brass` / `Copper` / `Anodized`）、**倒角**（`0.0×–2.0×`，4 个程序化零件实时重建几何）、**缩放**（`0.5×–1.8×`）、**金属度**与**粗糙度**，保留自发光环且切回 `Native` 无损还原顶点色。
+  - 一键导出 **`1270×760` 高清展厅 PNG**（Product Hunt / OG 封面比例），以及打印就绪的 **Z-up 毫米 `.3mf`/`.stl`**、可见零件过滤 `.glb`、`.step`、`.svg` 与矢量 `.pdf` 工程图。
+- **亚 50ms `--watch` 智能体热重载、剖面切片与源码抽屉**
+  - 支持 `sculta-play --watch gear-drive.sculta`、按 `C` 展开可折叠源码抽屉（展厅复制 / `--watch` 内联编辑 `Ctrl+S` 保存热重载）、X/Y/Z 实时剖面交线高亮、可点击 `sculta inspect --lint` 诊断徽章、装配体隐藏/隔离树与 360° 转盘 `.gif`/`.webm` 录制（`Rec ▾`）。
 
 ---
 
@@ -110,6 +113,7 @@ pnpm run typecheck && pnpm test && pnpm run build
 - [x] **M2 — 交互式剖面切片、Lint 浮层与工程蓝图**：实时 X/Y/Z 硬件剖切与几何切面交线高亮、`sculta inspect --lint` 诊断徽章与浮层、可缩放 `.svg` 矢量三视图工程蓝图侧栏及 `.3mf`/`.stl`/`.step`/`.glb`/`.svg` 一键导出。
 - [x] **M3 — 静态 GitHub Pages 展厅、装配体树与 360° 转盘录制**：免安装 GitHub Pages 部署工作流、多零件装配体隐藏/高亮/隔离树、本地 `.glb` 拖放查看及内置零依赖 360° `.gif`/`.webm` 录制器。
 - [x] **v0.2.0 — `sculta v0.4.8` 场景全保真、矢量 PDF 与源码抽屉**：支持 `.glb` 内嵌 `cameras` 视角切换与 `KHR_lights_punctual` 工作室 HDRI / 场景原生光开关、`vertexColors` 与 `emissiveMap` 材质渲染及显存彻底释放、本机 `sculta eval --draw <out>.pdf` 矢量 PDF 导出（含旧版优雅降级提示）、可折叠 `Sculta-Pipe` 源码抽屉（展厅复制 / `--watch` 在线保存热重载）与 `examples/gear-drive.sculta` + 预生成 `public/models/gear-drive.glb`。
+- [x] **v0.3.0 — `sculta v0.6.0` MIT / 确定性校验、Softbox 质感与参数化展厅**：对齐上游 `sculta >= v0.6.0` MIT 协议切换（保留旧版 GPL 子进程隔离架构）、新增确定性构建输出 SHA-256 哈希与 `SCULTA_BOOLEAN_APPROXIMATE` 等严格模式错误提示、新增 Softbox / Room / Contrast 环境光预设与地面接触阴影开关、浏览器展厅实时倒角/缩放/配色/金属度/粗糙度参数面板、Z-up 毫米 `.stl` / 可见过滤 `.glb` 导出优化与一键 **`1270×760`** 展厅 PNG 封面导出。
 
 ---
 
@@ -120,7 +124,7 @@ pnpm run typecheck && pnpm test && pnpm run build
 
 ## 参与贡献
 
-欢迎提交 Issue 与 Pull Request。请保持与 `sculta` 引擎通过独立子进程或外部运行时接口松耦合隔离，确保本仓库持续保持清晰的 MIT 许可边界。
+欢迎提交 Issue 与 Pull Request。请保持与 `sculta` 引擎通过独立子进程或外部运行时接口松耦合隔离，确保本仓库持续轻量自包含并同时兼容 `sculta >= v0.6.0`（MIT）与旧版 `sculta < v0.6.0`（GPL-3.0）。
 
 ## 开源许可
 

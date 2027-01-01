@@ -14,6 +14,7 @@ export interface DiagnosticIssue {
   line: number | null;
   column: number | null;
   code: string | null;
+  hint?: string;
 }
 
 export type LintStatus =
@@ -72,6 +73,7 @@ export type ServerMessage =
       file: string;
       evalMs: number;
       glbBytes: number;
+      glbSha256?: string;
       triCount: number | null;
       bbox: BBox3D | null;
       hasSvg: boolean;

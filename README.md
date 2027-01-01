@@ -14,7 +14,7 @@
 [![Node](https://img.shields.io/badge/Node-%3E%3D22-339933.svg)](https://nodejs.org/)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-38bdf8.svg)](https://joey-zhou.github.io/sculta-play/)
 
-**▶ [Launch Zero-Install Live 3D Playground (GitHub Pages)](https://joey-zhou.github.io/sculta-play/)** — inspect 5 built-in metallic CAD parts (including the new `sculta v0.4.8` helical-bevel gear drive with embedded cameras, lights, `vcolor`, and emissive ring), slice X/Y/Z live, browse `Sculta-Pipe` source code, view dimensioned `.svg` blueprints, or drop any `.glb` file right in your browser.
+**▶ [Launch Zero-Install Live 3D Playground (GitHub Pages)](https://joey-zhou.github.io/sculta-play/)** — inspect 5 built-in metallic CAD parts with **Studio Softbox PBR** reflections, ground contact shadows, real-time parametric bevel/scale/material controls, live X/Y/Z slicing, `Sculta-Pipe` source drawer, dimensioned `.svg` blueprints, and one-click `1270×760` showcase PNG export right in your browser (relative `./assets/...` build also ready for Hugging Face Static Spaces such as `zzq980308/sculta-play`).
 
 ![sculta-play live PBR hot-reload, X/Y/Z cross-section slicer, orthographic SVG blueprint, and 3MF export demo](https://raw.githubusercontent.com/joey-zhou/sculta-play/main/docs/demo.gif)
 
@@ -35,11 +35,11 @@ Because Sculta is intentionally **headless**, inspecting geometry while coding a
 | **Visual Feedback** | Static 4-view PNG snapshots per run | **60fps orbitable Three.js WebGL2 PBR studio** with environment lighting, wireframe toggle, and camera bookmarks |
 | **Agent Iteration Loop** | Re-run command and inspect output files manually | **`npx sculta-play --watch model.sculta`** auto-rebuilds on every agent file save and swaps the live 3D mesh in `<50ms` |
 | **Internal Wall Inspection** | Text-only `section(part, z)` area queries | **Interactive X/Y/Z clipping-plane slider** slicing models live in 3D to visually inspect bores, ribs, and wall thickness |
-| **Print & CAD Handoff** | Separate CLI flags per output format | **One-click export** (`.3mf` for 3D printing, `.stl`, `.step`, `.glb`, `.svg`, and vector `.pdf` blueprints via `sculta eval --draw <out>.pdf`) |
-| **Scene & Material Fidelity** | Basic single-preview rendering | **Embedded glTF `cameras` switcher**, **`KHR_lights_punctual` Studio HDRI / Scene Lights toggle**, plus `vertexColors` & `emissiveMap` rendering with full VRAM cleanup |
-| **Zero-Install Exploration** | Local CLI setup required | **Static GitHub Pages playground** with split-pane `Sculta-Pipe` source drawer (copy in Gallery, live edit & save in `--watch`) and `.glb` drop support |
+| **Print & CAD Handoff** | Separate CLI flags per output format | **One-click export** (`1270×760` showcase `.png`, Z-up mm `.3mf`/`.stl`, `.step`, visible-filtered `.glb`, `.svg`, and vector `.pdf` blueprints) |
+| **Scene & Material Fidelity** | Basic single-preview rendering | **Studio Softbox / Room / Contrast** env presets, **Ground Contact Shadow** toggle, embedded glTF `cameras` & `KHR_lights_punctual` lights, `vertexColors`, `emissiveMap`, and deterministic **SHA-256** output hash |
+| **Zero-Install Exploration** | Local CLI setup required | **Static GitHub Pages / HF Static Space playground** with live bevel/scale/finish/metalness/roughness panel, split-pane `Sculta-Pipe` source drawer, and `.glb` drop support |
 
-> **Independent Community Project & License Notice**: `sculta-play` is an independent community companion project built for [`wrong-nebula/sculta`](https://github.com/wrong-nebula/sculta) (not affiliated with the Sculta authors). `sculta-play` itself is licensed under **MIT** and never bundles GPL-licensed engine code into its distribution—it invokes your locally installed `sculta` CLI as an isolated subprocess to produce standard `.glb`/`.svg` artifacts for rendering.
+> **Independent Community Project & License Notice**: `sculta-play` is an independent community companion project built for [`wrong-nebula/sculta`](https://github.com/wrong-nebula/sculta) (not affiliated with the Sculta authors). Upstream `wrong-nebula/sculta` switched from GPL-3.0 to the **MIT** license starting with **`v0.6.0`** (2026-12-28). `sculta-play` itself is **MIT**-licensed and continues to invoke your locally installed `sculta` CLI as an isolated subprocess (`shell: false`)—preserving zero-bundled-binary purity as well as clean license isolation for users running legacy GPL-licensed `sculta < v0.6.0` releases.
 
 ---
 
@@ -59,16 +59,19 @@ See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) for the local WebSocket proto
 
 ---
 
-## Key Features (`v0.2.0`)
+## Key Features (`v0.3.0`)
 
-- **60fps Metallic PBR Viewport (`sculta v0.4.8` Full Fidelity)**
-  - Calibrated studio HDRI reflections (PMREM) faithfully rendering `Sculta-Pipe` `mat(...)` metallic/roughness factors, **`vertexColors` (`COLOR_0`)**, and **`emissiveMap`**, plus automatic detection of **embedded glTF `cameras`** (topbar camera switcher) and **`KHR_lights_punctual` lights** (Studio HDRI / Scene Lights toggle). All geometries, materials, textures (including `emissiveMap`), and light shadow maps are disposed cleanly on every hot-reload.
-- **Sub-50ms `--watch` Agent Hot-Reload & Split-Pane `Sculta-Pipe` Drawer**
-  - Point `sculta-play --watch gear-drive.sculta` at the script you or your coding agent are editing. Open the collapsible **Code** drawer (`C`) to copy `Sculta-Pipe` source in Gallery mode or edit and save (`Ctrl+S` / **Save & Eval**) directly in `--watch` mode for instant hot-reload while preserving camera angle and clipping planes.
-- **Interactive 3D Cross-Section Slicer & Lint HUD**
-  - Drag X/Y/Z hardware clipping planes in real time with glowing geometric cut-contour highlight edges, cutaway interior contrast, live millimeter span readout, and clickable `sculta inspect --lint` diagnostics (`WATER-TIGHT`, `INTERSECTING`, `CONTACT`, `NEAR_GAP`).
-- **Vector Blueprints (`.svg` & `.pdf`), Assembly Tree & One-Click Export**
-  - Toggle side-by-side zoomable dimensioned `.svg` engineering blueprints (`B`), export **vector `.pdf` blueprints** via `sculta eval --draw <out>.pdf` (with clear fallback guidance on older `sculta` versions or WASM wrappers), inspect/hide/isolate sub-parts via the Assembly Tree, record 360° turntable `.gif`/`.webm` loops (`Rec ▾`), and export `.3mf`, `.stl`, `.step`, `.glb`, `.svg`, or `.pdf`.
+- **Studio PBR Softbox Reflections & Ground Contact Shadows (`sculta v0.5.1`+ Visual Alignment)**
+  - Switch between procedural **Softbox** (default), **Room**, and **Contrast** PMREM environment presets with zero GPU leaks on swap, plus an independent **Ground Contact Shadow** toggle (radial AO contact decal + soft directional shadow floor) decoupled from the grid toggle for clean studio captures.
+  - Preserves full `sculta` glTF fidelity: `vertexColors` (`COLOR_0`), `emissiveMap`, embedded `cameras` switcher, and `KHR_lights_punctual` Studio HDRI / Scene Lights toggle. All geometries, materials, textures, and light shadow maps are disposed cleanly on every hot-reload.
+- **Deterministic SHA-256 Builds & Strict Boolean Diagnostics (`sculta v0.6.0` Alignment)**
+  - Displays the deterministic **SHA-256** output hash in Telemetry (one-click copy; sourced from the bridge `glbSha256` / `X-Content-SHA256` header or WebCrypto for gallery/dropped `.glb` files).
+  - Extracts structured error codes and renders actionable troubleshooting hints inside the error banner for strict-mode boolean and determinism diagnostics such as `SCULTA_BOOLEAN_APPROXIMATE`, `SCULTA_BOOLEAN_FAILED`, `SCULTA_NON_MANIFOLD`, and `SCULTA_DETERMINISM_MISMATCH`.
+- **Interactive Parametric Studio & `1270×760` Showcase PNG Export**
+  - Adjust **Finish Theme** (`Native`, `Steel`, `Titanium`, `Brass`, `Copper`, `Anodized`), **Bevel** (`0.0×–2.0×` live rebuild on procedural gallery presets), **Scale** (`0.5×–1.8×`), **Metalness**, and **Roughness** right in the browser while preserving emissive accents and lossless `Native` restoration.
+  - Export razor-sharp **`1270×760` PNG showcase covers** (Product Hunt / OG aspect ratio), print-ready **Z-up millimeter `.3mf` & `.stl`**, visible-filtered `.glb`, `.step`, `.svg`, and vector `.pdf` blueprints (`sculta eval --draw <out>.pdf`).
+- **Sub-50ms `--watch` Agent Hot-Reload, Section Slicer & Source Drawer**
+  - Point `sculta-play --watch gear-drive.sculta` at your script, open the collapsible **Code** drawer (`C`) to copy or edit/save inline (`Ctrl+S`), drag X/Y/Z clipping planes with cut-contour highlights, inspect clickable `sculta inspect --lint` diagnostics, toggle assembly tree parts, and record 360° turntable `.gif`/`.webm` loops (`Rec ▾`).
 
 ---
 
@@ -110,6 +113,7 @@ pnpm run typecheck && pnpm test && pnpm run build
 - [x] **M2 — Interactive Section Slicer, Lint HUD & Blueprints**: Real-time X/Y/Z clipping planes with geometric cut-contour edge highlighting, `sculta inspect --lint` diagnostic popover, side-by-side zoomable `.svg` engineering blueprint drawer (`sculta draw` or client 3-view projection), and one-click `.3mf`/`.stl`/`.step`/`.glb`/`.svg` export.
 - [x] **M3 — Static GitHub Pages Playground, Assembly Tree & 360° Recorder**: Hosted zero-install browser gallery workflow (`dist/web`), interactive multi-part Assembly Tree (hide/highlight/isolate), drag-and-drop `.glb` inspection, and built-in zero-dependency 360° turntable `.gif` / `.webm` recorder.
 - [x] **v0.2.0 — `sculta v0.4.8` Full Fidelity, Vector PDF & Split-Pane Source Drawer**: Embedded glTF `cameras` switcher & `KHR_lights_punctual` Studio HDRI / Scene Lights toggle, `vertexColors` + `emissiveMap` rendering & disposal hygiene, vector `.pdf` blueprint export via `sculta eval --draw <out>.pdf` (with graceful fallback), collapsible `Sculta-Pipe` source drawer (copy in Gallery / live edit & save in `--watch`), and verified `examples/gear-drive.sculta` + pre-generated `public/models/gear-drive.glb`.
+- [x] **v0.3.0 — `sculta v0.6.0` MIT / Determinism, Studio Softbox PBR & Parametric Gallery**: Updated MIT license alignment for upstream `sculta >= v0.6.0` (keeping subprocess isolation for older GPL installs), deterministic SHA-256 build hash telemetry & headers, structured strict-mode boolean error hints (`SCULTA_BOOLEAN_APPROXIMATE`, etc.), switchable Studio Softbox / Room / Contrast environments + Ground Contact Shadow toggle, interactive gallery bevel/scale/finish/metalness/roughness controls, Z-up millimeter `.stl` & visible-filtered `.glb` exports, and one-click `1270×760` Product Hunt / OG showcase PNG export.
 
 ---
 
@@ -120,7 +124,7 @@ pnpm run typecheck && pnpm test && pnpm run build
 
 ## Contributing
 
-Issues and pull requests are welcome. Please keep the `sculta` engine integration strictly decoupled via subprocess execution or external runtime interfaces so `sculta-play` remains cleanly MIT-licensed.
+Issues and pull requests are welcome. Please keep the `sculta` engine integration decoupled via subprocess execution or external runtime interfaces so `sculta-play` stays lightweight, self-contained, and cleanly compatible across both `sculta >= v0.6.0` (MIT) and legacy `sculta < v0.6.0` (GPL-3.0).
 
 ## License
 

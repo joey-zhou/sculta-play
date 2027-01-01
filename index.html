@@ -119,6 +119,10 @@
               Export ▾
             </button>
             <div id="export-menu" class="dropdown-menu hidden" role="menu">
+              <button class="dropdown-item" data-export="png" role="menuitem" type="button">
+                <span class="exp-ext">.png</span>
+                <span class="exp-desc">1270×760 Showcase</span>
+              </button>
               <button class="dropdown-item" data-export="3mf" role="menuitem" type="button">
                 <span class="exp-ext">.3mf</span>
                 <span class="exp-desc">3D Print (mm)</span>
@@ -162,7 +166,7 @@
 
       <div id="error-banner" class="hidden" role="alert">
         <div class="error-head">
-          <span class="error-badge">EVAL ERROR</span>
+          <span id="error-badge" class="error-badge">EVAL ERROR</span>
           <span id="error-summary" class="error-summary"></span>
           <span class="error-note">Last valid mesh kept</span>
           <button id="btn-error-details" class="btn-ghost" type="button">Details</button>
@@ -170,6 +174,7 @@
             ×
           </button>
         </div>
+        <div id="error-hint" class="error-hint hidden"></div>
         <pre id="error-stderr" class="error-stderr hidden"></pre>
       </div>
 
@@ -284,6 +289,58 @@
 
         <section class="panel-section">
           <div class="section-head">
+            <span class="section-title">Studio &amp; Material</span>
+            <div class="section-actions">
+              <button
+                id="btn-contact-shadow"
+                class="btn-ghost active"
+                type="button"
+                title="Toggle ground contact shadow"
+              >
+                Shadow
+              </button>
+              <button id="btn-param-reset" class="btn-ghost" type="button" title="Reset material &amp; geometry parameters">
+                Reset
+              </button>
+            </div>
+          </div>
+
+          <div class="seg-group" role="group" aria-label="Environment preset">
+            <button class="seg-btn active" data-env="softbox" type="button">Softbox</button>
+            <button class="seg-btn" data-env="studio" type="button">Room</button>
+            <button class="seg-btn" data-env="contrast" type="button">Contrast</button>
+          </div>
+
+          <div id="finish-swatches" class="swatch-row" role="group" aria-label="Finish theme"></div>
+
+          <div class="param-row">
+            <span class="param-label">Bevel</span>
+            <input id="param-bevel" class="axis-slider" type="range" min="0" max="200" value="100" />
+            <span id="param-bevel-val" class="param-val">1.00×</span>
+          </div>
+          <div id="param-bevel-note" class="param-note hidden">Fixed bevel (.glb)</div>
+
+          <div class="param-row">
+            <span class="param-label">Scale</span>
+            <input id="param-scale" class="axis-slider" type="range" min="50" max="180" value="100" />
+            <span id="param-scale-val" class="param-val">1.00×</span>
+          </div>
+
+          <div class="param-row">
+            <span class="param-label">Metal</span>
+            <input id="param-metal" class="axis-slider" type="range" min="0" max="100" value="90" />
+            <span id="param-metal-val" class="param-val">Auto</span>
+          </div>
+
+          <div class="param-row">
+            <span class="param-label">Rough</span>
+            <input id="param-rough" class="axis-slider" type="range" min="5" max="100" value="25" />
+            <span id="param-rough-val" class="param-val">Auto</span>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-head">
             <span class="section-title">Assembly Tree <span id="assembly-count" class="count-tag">0</span></span>
             <button id="btn-assembly-all" class="btn-ghost" type="button" title="Show all parts">
               Show All
@@ -320,6 +377,17 @@
             <div class="metric metric-wide">
               <span class="metric-key">Bounding Box</span>
               <span id="metric-bbox" class="metric-val">—</span>
+            </div>
+            <div class="metric metric-wide">
+              <span class="metric-key">SHA-256 (deterministic)</span>
+              <button
+                id="metric-sha"
+                class="metric-val metric-copy"
+                type="button"
+                title="Click to copy full SHA-256"
+              >
+                —
+              </button>
             </div>
             <div class="metric">
               <span class="metric-key">Reloads</span>

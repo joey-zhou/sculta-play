@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -29,6 +30,7 @@ export interface EvalSuccess {
   ok: true;
   evalMs: number;
   glb: Buffer;
+  glbSha256: string;
   svg: string | null;
   triCount: number | null;
   bbox: BBox3D | null;
@@ -180,7 +182,30 @@ export function resolveScultaExecutable(
   return { command: resolvedPath, argsPrefix: [...prefix] };
 }
 
-// 解析 sculta --json 错误与 Rust/CLI 风格 stderr 中的行列号，供前端红色错误浮条定位
+// 针对 sculta v0.6.0 严格模式布尔与确定性错误码提供结构化排障提示
+const SCULTA_ERROR_HINTS: Record<string, string> = {
+  SCULTA_BOOLEAN_APPROXIMATE:
+    "Strict mode rejected an approximate boolean fallback. Slightly adjust coplanar face offsets (e.g. +0.01 mm) or avoid tangent overlaps.",
+  SCULTA_BOOLEAN_FAILED:
+    "Boolean operation could not produce a valid solid. Check for self-intersecting profiles, zero-thickness walls, or coincident faces.",
+  SCULTA_NON_MANIFOLD:
+    "Output mesh has open boundary or non-manifold edges. Verify closed 2D profiles and solid overlap before subtracting.",
+  SCULTA_DETERMINISM_MISMATCH:
+    "Output hash diverged between evaluations. Remove non-deterministic ordering or unseeded values from the script.",
+  STRICT_MANIFOLD:
+    "Strict manifold check failed (exit code 3). Inspect open edges or degenerate faces before exporting.",
+};
+
+export function getScultaErrorHint(code: string | null | undefined): string | undefined {
+  if (!code) return undefined;
+  return SCULTA_ERROR_HINTS[code.trim().toUpperCase()];
+}
+
+export function computeSha256Hex(data: Buffer | Uint8Array): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+// 解析 sculta --json 错误与 Rust/CLI 风格 stderr 中的行列号及 SCULTA_* 严格错误码
 export function parseScultaDiagnostics(
   rawOutput: string,
   exitCode: number | null,
@@ -202,14 +227,33 @@ export function parseScultaDiagnostics(
     };
   }
 
-  // 优先解析 sculta --json 的 {"ok":false,"error":"line 1: ..."} 输出
+  // 优先解析 sculta --json 的 {"ok":false,"code":"SCULTA_...","error":"line 1: ...","hint":"..."} 输出
   let normalizedText = rawOutput;
+  let jsonCode: string | null = null;
+  let jsonHint: string | undefined;
   const trimmed = rawOutput.trim();
   if (trimmed.startsWith("{")) {
     try {
-      const parsed = JSON.parse(trimmed) as { ok?: unknown; error?: unknown };
+      const parsed = JSON.parse(trimmed) as {
+        ok?: unknown;
+        error?: unknown;
+        code?: unknown;
+        error_code?: unknown;
+        hint?: unknown;
+      };
       if (parsed.ok === false && typeof parsed.error === "string") {
         normalizedText = parsed.error;
+      }
+      if (typeof parsed.code === "string" && parsed.code.trim().length > 0) {
+        jsonCode = parsed.code.trim();
+      } else if (
+        typeof parsed.error_code === "string" &&
+        parsed.error_code.trim().length > 0
+      ) {
+        jsonCode = parsed.error_code.trim();
+      }
+      if (typeof parsed.hint === "string" && parsed.hint.trim().length > 0) {
+        jsonHint = parsed.hint.trim();
       }
     } catch {
       // 非单对象 JSON，继续走文本行解析
@@ -225,10 +269,21 @@ export function parseScultaDiagnostics(
   const seen = new Set<string>();
 
   const pushIssue = (issue: DiagnosticIssue): void => {
-    const key = `${issue.line ?? ""}:${issue.column ?? ""}:${issue.message}`;
+    const resolvedCode =
+      issue.code ??
+      /\b(SCULTA_[A-Z0-9_]+)\b/.exec(issue.message)?.[1] ??
+      jsonCode;
+    const resolvedHint =
+      issue.hint ?? jsonHint ?? getScultaErrorHint(resolvedCode);
+    const enriched: DiagnosticIssue = {
+      ...issue,
+      code: resolvedCode ?? null,
+      ...(resolvedHint ? { hint: resolvedHint } : {}),
+    };
+    const key = `${enriched.line ?? ""}:${enriched.column ?? ""}:${enriched.code ?? ""}:${enriched.message}`;
     if (!seen.has(key)) {
       seen.add(key);
-      diagnostics.push(issue);
+      diagnostics.push(enriched);
     }
   };
 
@@ -297,16 +352,21 @@ export function parseScultaDiagnostics(
   }
 
   if (diagnostics.length === 0) {
+    const embeddedCode =
+      jsonCode ??
+      /\b(SCULTA_[A-Z0-9_]+)\b/.exec(normalizedText)?.[1] ??
+      (exitCode === 3 ? "STRICT_MANIFOLD" : null);
     const fallback =
-      exitCode === 3
+      exitCode === 3 && !lines[0]
         ? "Strict manifold check failed (exit code 3): geometry is non-watertight."
         : (lines[0] ?? `Sculta exited with code ${exitCode ?? "unknown"}.`);
-    diagnostics.push({
+    pushIssue({
       severity: "error",
       message: fallback,
       line: null,
       column: null,
-      code: exitCode === 3 ? "STRICT_MANIFOLD" : null,
+      code: embeddedCode,
+      ...(jsonHint ? { hint: jsonHint } : {}),
     });
   }
 
@@ -787,6 +847,7 @@ export class ScultaRunner {
       }
 
       const stats = inspectGlbStats(glb);
+      const glbSha256 = computeSha256Hex(glb);
       const jsonMeta = extractScultaJsonMeta(execResult.stdout);
       const lintReport = parseScultaLint(execResult.stdout, execResult.stderr, true);
 
@@ -794,6 +855,7 @@ export class ScultaRunner {
         ok: true,
         evalMs: jsonMeta.elapsedMs ?? wallEvalMs,
         glb,
+        glbSha256,
         svg,
         triCount: jsonMeta.triCount ?? stats?.triCount ?? null,
         bbox: stats?.bbox ?? null,

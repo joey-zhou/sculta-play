@@ -540,6 +540,16 @@ button,
   border-color: rgba(255, 255, 255, 0.28);
 }
 
+.error-hint {
+  padding: 7px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 23, 42, 0.28);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.94);
+  user-select: text;
+}
+
 .error-stderr {
   max-height: 180px;
   overflow: auto;
@@ -863,6 +873,120 @@ html[data-theme="light"] .code-body {
   font-variant-numeric: tabular-nums;
   color: var(--accent);
   line-height: 1.4;
+}
+
+.seg-group {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+  padding: 2px;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  background: rgba(148, 163, 184, 0.06);
+}
+
+.seg-btn {
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.seg-btn:hover {
+  color: var(--text);
+  background: var(--panel-hover);
+}
+
+.seg-btn.active {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.swatch-row {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+
+.swatch-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 2px;
+  border: 1px solid var(--panel-border);
+  border-radius: 7px;
+  background: transparent;
+  font-size: 9.5px;
+  color: var(--text-muted);
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.swatch-btn:hover {
+  background: var(--panel-hover);
+  color: var(--text);
+}
+
+.swatch-btn.active {
+  border-color: rgba(56, 189, 248, 0.62);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.swatch-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.param-row {
+  display: grid;
+  grid-template-columns: 42px 1fr 48px;
+  align-items: center;
+  gap: 6px;
+}
+
+.param-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.param-val {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.param-note {
+  margin-top: -4px;
+  padding-left: 48px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  opacity: 0.85;
+}
+
+.metric-copy {
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metric-copy:hover {
+  color: var(--accent);
 }
 
 .count-tag {

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   computeAcceptKey,
+  computeSha256Hex,
   DebouncedFileWatcher,
   decodeGlbFrame,
   decodeWsFrames,
@@ -200,6 +201,38 @@ describe("Sculta stderr parser, isolated runner & debounced watcher", () => {
       line: 3,
       message: "unknown operator 'bevell'",
     });
+
+    // sculta v0.6.0 严格模式布尔错误码结构化提示提取
+    const approxErr = parseScultaDiagnostics(
+      JSON.stringify({
+        ok: false,
+        code: "SCULTA_BOOLEAN_APPROXIMATE",
+        error: "line 9: boolean difference required approximate fallback",
+      }),
+      4,
+    );
+    expect(approxErr.diagnostics[0]?.code).toBe("SCULTA_BOOLEAN_APPROXIMATE");
+    expect(approxErr.diagnostics[0]?.line).toBe(9);
+    expect(approxErr.diagnostics[0]?.hint).toMatch(/coplanar/i);
+
+    // 文本中嵌入错误码或上游显式 hint 字段均应保留
+    const explicitHint = parseScultaDiagnostics(
+      JSON.stringify({
+        ok: false,
+        code: "SCULTA_BOOLEAN_FAILED",
+        error: "boolean failed",
+        hint: "Custom upstream hint",
+      }),
+      4,
+    );
+    expect(explicitHint.diagnostics[0]?.hint).toBe("Custom upstream hint");
+
+    const textCode = parseScultaDiagnostics(
+      "error[SCULTA_DETERMINISM_MISMATCH]: build hash mismatch\n",
+      5,
+    );
+    expect(textCode.diagnostics[0]?.code).toBe("SCULTA_DETERMINISM_MISMATCH");
+    expect(textCode.diagnostics[0]?.hint).toMatch(/hash/i);
   });
 
   it("parses real sculta v0.4 nested --json --critique lint reports and Windows .cmd shims", async () => {
@@ -376,6 +409,8 @@ if (input.includes("HANG")) {
       if (ok.ok) {
         expect(ok.triCount).toBe(3);
         expect(ok.bbox?.size).toEqual([20, 10, 4]);
+        expect(ok.glbSha256).toBe(computeSha256Hex(ok.glb));
+        expect(ok.glbSha256).toMatch(/^[0-9a-f]{64}$/);
         expect(ok.svg).toBe("<svg/>");
         expect(ok.lint).toBe("WATER-TIGHT");
       }
@@ -558,9 +593,15 @@ fs.writeFileSync(process.argv[outIdx + 1], Buffer.concat([h, pj]));
       expect(inspectGlbStats(glbBuf)?.triCount).toBe(4);
 
       const healthRes = await fetch(`${server.url}/api/health`);
-      const health = (await healthRes.json()) as { ok: boolean; hasModel: boolean; lastError: string | null };
+      const health = (await healthRes.json()) as {
+        ok: boolean;
+        hasModel: boolean;
+        glbSha256: string | null;
+        lastError: string | null;
+      };
       expect(health.ok).toBe(true);
       expect(health.hasModel).toBe(true);
+      expect(health.glbSha256).toBe(computeSha256Hex(glbBuf));
       expect(health.lastError).toContain("line 2:1");
 
       // 验证 /api/export 格式白名单与隔离导出（3mf/stl/step/glb/svg）
@@ -570,6 +611,7 @@ fs.writeFileSync(process.argv[outIdx + 1], Buffer.concat([h, pj]));
       const glbExport = await fetch(`${server.url}/api/export?format=glb`);
       expect(glbExport.status).toBe(200);
       expect(glbExport.headers.get("content-disposition")).toContain("flange.glb");
+      expect(glbExport.headers.get("x-content-sha256")).toBe(computeSha256Hex(glbBuf));
 
       const stepExport = await fetch(`${server.url}/api/export?format=step`);
       expect(stepExport.status).toBe(200);

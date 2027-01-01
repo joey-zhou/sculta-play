@@ -1,6 +1,10 @@
 import * as THREE from "three";
 import { EXAMPLE_SOURCES } from "./example-sources.js";
 
+export interface GeometryBuildParams {
+  bevelScale?: number;
+}
+
 export interface GalleryPreset {
   id: string;
   name: string;
@@ -10,7 +14,9 @@ export interface GalleryPreset {
   sourceCode: string;
   /** 可选的预生成 glTF 二进制地址（展厅模式直接载入真实 Sculta 导出的相机/灯光/顶点色） */
   glbUrl?: string;
-  build: () => THREE.Group;
+  /** 是否支持浏览器端实时参数化倒角重建 */
+  supportsBevel?: boolean;
+  build: (params?: GeometryBuildParams) => THREE.Group;
 }
 
 function createRoundedRectShape(
@@ -68,10 +74,12 @@ export function buildMountingFlange(params?: {
   boreRadius?: number;
   boltRadius?: number;
   bossHeight?: number;
+  bevelScale?: number;
 }): THREE.Group {
   const boreR = params?.boreRadius ?? 18;
   const boltR = params?.boltRadius ?? 4.8;
   const bossH = params?.bossHeight ?? 12;
+  const bevelK = Math.min(2, Math.max(0, params?.bevelScale ?? 1));
 
   const group = new THREE.Group();
   group.name = "CNC_Mounting_Flange";
@@ -103,26 +111,26 @@ export function buildMountingFlange(params?: {
 
   const plateGeo = new THREE.ExtrudeGeometry(baseShape, {
     depth: 11,
-    bevelEnabled: true,
-    bevelThickness: 1.5,
-    bevelSize: 1.5,
-    bevelSegments: 4,
+    bevelEnabled: bevelK > 0.02,
+    bevelThickness: 1.5 * bevelK,
+    bevelSize: 1.5 * bevelK,
+    bevelSegments: bevelK > 0.02 ? 4 : 1,
     curveSegments: 40,
   });
   plateGeo.rotateX(-Math.PI / 2);
   const plate = new THREE.Mesh(plateGeo, steel);
   plate.name = "Flange_Base_Plate";
-  plate.position.y = 1.5;
+  plate.position.y = 1.5 * bevelK;
   plate.castShadow = true;
   plate.receiveShadow = true;
   group.add(plate);
 
   // 中央加强凸台（带内台阶孔，剖切时清晰展现壁厚与台阶）
   const bossOuter = Math.max(boreR + 8, 24);
-  const bossGeo = createRingExtrude(bossOuter, boreR, bossH, 1.0);
+  const bossGeo = createRingExtrude(bossOuter, boreR, bossH, 1.0 * bevelK);
   const boss = new THREE.Mesh(bossGeo, steel);
   boss.name = "Central_Boss_Collar";
-  boss.position.y = 13.5;
+  boss.position.y = 11 + 2.5 * bevelK;
   boss.castShadow = true;
   boss.receiveShadow = true;
   group.add(boss);
@@ -131,17 +139,17 @@ export function buildMountingFlange(params?: {
     Math.max(boreR + 4.5, 20),
     Math.max(boreR - 2, 10),
     4.5,
-    0.5,
+    0.5 * bevelK,
   );
   const collar = new THREE.Mesh(collarGeo, darkAccent);
   collar.name = "Oxide_Seal_Ring";
-  collar.position.y = 14 + bossH;
+  collar.position.y = 11 + 3.0 * bevelK + bossH;
   collar.castShadow = true;
   collar.receiveShadow = true;
   group.add(collar);
 
   // 四个螺栓定位套环
-  const bushingGeo = createRingExtrude(boltR + 2.6, boltR, 3.2, 0.4);
+  const bushingGeo = createRingExtrude(boltR + 2.6, boltR, 3.2, 0.4 * bevelK);
   const corners: ReadonlyArray<[number, number, string]> = [
     [-34, -20, "Bolt_Bushing_FL"],
     [-34, 20, "Bolt_Bushing_RL"],
@@ -151,7 +159,7 @@ export function buildMountingFlange(params?: {
   for (const [x, z, name] of corners) {
     const bushing = new THREE.Mesh(bushingGeo, darkAccent);
     bushing.name = name;
-    bushing.position.set(x, 14, z);
+    bushing.position.set(x, 11 + 3.0 * bevelK, z);
     bushing.castShadow = true;
     bushing.receiveShadow = true;
     group.add(bushing);
@@ -161,7 +169,8 @@ export function buildMountingFlange(params?: {
 }
 
 // 2. 阳极氧化铝散热器 + 紫铜导热芯
-function buildAnodizedHeatsink(): THREE.Group {
+function buildAnodizedHeatsink(params?: GeometryBuildParams): THREE.Group {
+  const bevelK = Math.min(2, Math.max(0, params?.bevelScale ?? 1));
   const group = new THREE.Group();
   group.name = "Anodized_Heatsink";
 
@@ -192,16 +201,16 @@ function buildAnodizedHeatsink(): THREE.Group {
 
   const baseGeo = new THREE.ExtrudeGeometry(baseShape, {
     depth: 7,
-    bevelEnabled: true,
-    bevelThickness: 0.8,
-    bevelSize: 0.8,
-    bevelSegments: 3,
+    bevelEnabled: bevelK > 0.02,
+    bevelThickness: 0.8 * bevelK,
+    bevelSize: 0.8 * bevelK,
+    bevelSegments: bevelK > 0.02 ? 3 : 1,
     curveSegments: 32,
   });
   baseGeo.rotateX(-Math.PI / 2);
   const base = new THREE.Mesh(baseGeo, alu);
   base.name = "Heatsink_Base_Plate";
-  base.position.y = 0.8;
+  base.position.y = 0.8 * bevelK;
   base.castShadow = true;
   base.receiveShadow = true;
   group.add(base);
@@ -266,7 +275,8 @@ function buildAnodizedHeatsink(): THREE.Group {
 }
 
 // 3. 阶梯轴承座（钛合金外壳 + 淬火钢内环）
-function buildBearingHousing(): THREE.Group {
+function buildBearingHousing(params?: GeometryBuildParams): THREE.Group {
+  const bevelK = Math.min(2, Math.max(0, params?.bevelScale ?? 1));
   const group = new THREE.Group();
   group.name = "Stepped_Bearing_Housing";
 
@@ -296,16 +306,16 @@ function buildBearingHousing(): THREE.Group {
   }
   const footGeo = new THREE.ExtrudeGeometry(footShape, {
     depth: 9,
-    bevelEnabled: true,
-    bevelThickness: 1.2,
-    bevelSize: 1.2,
-    bevelSegments: 3,
+    bevelEnabled: bevelK > 0.02,
+    bevelThickness: 1.2 * bevelK,
+    bevelSize: 1.2 * bevelK,
+    bevelSegments: bevelK > 0.02 ? 3 : 1,
     curveSegments: 36,
   });
   footGeo.rotateX(-Math.PI / 2);
   const foot = new THREE.Mesh(footGeo, titanium);
   foot.name = "Mounting_Flange_Foot";
-  foot.position.y = 1.2;
+  foot.position.y = 1.2 * bevelK;
   foot.castShadow = true;
   foot.receiveShadow = true;
   group.add(foot);
@@ -337,7 +347,7 @@ function buildBearingHousing(): THREE.Group {
   group.add(body);
 
   // 内部高精度轴承座环
-  const raceGeo = createRingExtrude(16.8, 12.2, 9.5, 0.5);
+  const raceGeo = createRingExtrude(16.8, 12.2, 9.5, 0.5 * bevelK);
   const race = new THREE.Mesh(raceGeo, chromeSteel);
   race.name = "Hardened_Inner_Race";
   race.position.y = 36.2;
@@ -349,7 +359,8 @@ function buildBearingHousing(): THREE.Group {
 }
 
 // 4. 液压阀块（喷砂铝块 + 机加工黄铜接头）
-function buildHydraulicManifold(): THREE.Group {
+function buildHydraulicManifold(params?: GeometryBuildParams): THREE.Group {
+  const bevelK = Math.min(2, Math.max(0, params?.bevelScale ?? 1));
   const group = new THREE.Group();
   group.name = "Hydraulic_Valve_Manifold";
 
@@ -382,29 +393,29 @@ function buildHydraulicManifold(): THREE.Group {
 
   const blockGeo = new THREE.ExtrudeGeometry(blockShape, {
     depth: 38,
-    bevelEnabled: true,
-    bevelThickness: 1.5,
-    bevelSize: 1.5,
-    bevelSegments: 3,
+    bevelEnabled: bevelK > 0.02,
+    bevelThickness: 1.5 * bevelK,
+    bevelSize: 1.5 * bevelK,
+    bevelSegments: bevelK > 0.02 ? 3 : 1,
     curveSegments: 36,
   });
   blockGeo.rotateX(-Math.PI / 2);
   const block = new THREE.Mesh(blockGeo, blastedAlu);
   block.name = "Aluminum_Valve_Body";
-  block.position.y = 1.5;
+  block.position.y = 1.5 * bevelK;
   block.castShadow = true;
   block.receiveShadow = true;
   group.add(block);
 
   // 顶部双黄铜阶梯阀口套筒
-  const portGeo = createRingExtrude(14.5, 9.5, 8.5, 0.7);
+  const portGeo = createRingExtrude(14.5, 9.5, 8.5, 0.7 * bevelK);
   for (const [x, name] of [
     [-20, "Brass_Port_Left"],
     [20, "Brass_Port_Right"],
   ] as const) {
     const port = new THREE.Mesh(portGeo, brass);
     port.name = name;
-    port.position.set(x, 40.5, 0);
+    port.position.set(x, 38 + 2.5 * bevelK, 0);
     port.castShadow = true;
     port.receiveShadow = true;
     group.add(port);
@@ -516,6 +527,7 @@ export const GALLERY_PRESETS: readonly GalleryPreset[] = [
     sourceFile: "gear-drive.sculta",
     sourceCode: EXAMPLE_SOURCES["gear-drive"]!,
     glbUrl: "./models/gear-drive.glb",
+    supportsBevel: false,
     build: buildGearDriveFallback,
   },
   {
@@ -525,7 +537,8 @@ export const GALLERY_PRESETS: readonly GalleryPreset[] = [
     materialLabel: "Brushed Steel",
     sourceFile: "flange.sculta",
     sourceCode: EXAMPLE_SOURCES.flange!,
-    build: () => buildMountingFlange(),
+    supportsBevel: true,
+    build: (params) => buildMountingFlange(params),
   },
   {
     id: "heatsink",
@@ -534,6 +547,7 @@ export const GALLERY_PRESETS: readonly GalleryPreset[] = [
     materialLabel: "Anodized Alu + Copper",
     sourceFile: "heatsink.sculta",
     sourceCode: EXAMPLE_SOURCES.heatsink!,
+    supportsBevel: true,
     build: buildAnodizedHeatsink,
   },
   {
@@ -543,6 +557,7 @@ export const GALLERY_PRESETS: readonly GalleryPreset[] = [
     materialLabel: "Satin Titanium",
     sourceFile: "bearing-housing.sculta",
     sourceCode: EXAMPLE_SOURCES.housing!,
+    supportsBevel: true,
     build: buildBearingHousing,
   },
   {
@@ -552,6 +567,7 @@ export const GALLERY_PRESETS: readonly GalleryPreset[] = [
     materialLabel: "Blasted Alu + Brass",
     sourceFile: "valve-block.sculta",
     sourceCode: EXAMPLE_SOURCES.manifold!,
+    supportsBevel: true,
     build: buildHydraulicManifold,
   },
 ];

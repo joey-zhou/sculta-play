@@ -205,17 +205,149 @@ export function exportObjectTo3mf(
   ]);
 }
 
-export function exportObjectToStl(root: THREE.Object3D): Uint8Array {
-  const exporter = new STLExporter();
-  const dataView = exporter.parse(root, { binary: true });
-  return new Uint8Array(
-    dataView.buffer,
-    dataView.byteOffset,
-    dataView.byteLength,
-  );
+export interface StlExportOptions {
+  scaleToMm?: number;
+  zUp?: boolean;
+  onlyVisible?: boolean;
 }
 
-export function exportObjectToGlb(root: THREE.Object3D): Promise<Uint8Array> {
+export interface GlbExportOptions {
+  onlyVisible?: boolean;
+}
+
+export const SHOWCASE_PNG_WIDTH = 1270;
+export const SHOWCASE_PNG_HEIGHT = 760;
+
+export interface ShowcasePngOptions {
+  width?: number;
+  height?: number;
+  title?: string;
+  subtitle?: string;
+  theme?: "dark" | "light";
+  showBadge?: boolean;
+}
+
+export function computeShowcaseBadgeLayout(width: number, height: number): {
+  marginX: number;
+  marginY: number;
+  maxWidth: number;
+  titleSize: number;
+  subSize: number;
+} {
+  const scale = Math.max(0.6, Math.min(2, width / SHOWCASE_PNG_WIDTH));
+  return {
+    marginX: Math.round(32 * scale),
+    marginY: Math.round(28 * scale),
+    maxWidth: Math.round(width * 0.58),
+    titleSize: Math.round(20 * scale),
+    subSize: Math.round(13 * scale),
+  };
+}
+
+// 导出打印就绪二进制 STL：可选毫米缩放、Z-up 底面贴齐 Z=0 与可见零件过滤，不修改实时场景网格
+export function exportObjectToStl(
+  root: THREE.Object3D,
+  options?: StlExportOptions,
+): Uint8Array {
+  const exporter = new STLExporter();
+  const useTransform = Boolean(
+    options?.zUp ||
+      (options?.scaleToMm !== undefined && options.scaleToMm !== 1) ||
+      options?.onlyVisible,
+  );
+
+  if (!useTransform) {
+    const dataView = exporter.parse(root, { binary: true });
+    return new Uint8Array(
+      dataView.buffer,
+      dataView.byteOffset,
+      dataView.byteLength,
+    );
+  }
+
+  root.updateMatrixWorld(true);
+  const scaleToMm = options?.scaleToMm ?? 1;
+  const zUp = Boolean(options?.zUp);
+  const onlyVisible = options?.onlyVisible ?? false;
+  const box = new THREE.Box3().setFromObject(root);
+  const floorY = box.isEmpty() ? 0 : box.min.y;
+
+  const tempGroup = new THREE.Group();
+  const tempGeos: THREE.BufferGeometry[] = [];
+  const tempMat = new THREE.MeshBasicMaterial();
+  const v = new THREE.Vector3();
+
+  try {
+    root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      if (onlyVisible && !obj.visible) return;
+      const sourceGeo = obj.geometry;
+      const srcPos = sourceGeo.attributes.position;
+      if (!srcPos || srcPos.count === 0) return;
+
+      const geo = sourceGeo.clone();
+      const posAttr = geo.attributes.position as THREE.BufferAttribute;
+      const worldMat = obj.matrixWorld;
+      const flipWinding = worldMat.determinant() < 0;
+
+      for (let i = 0; i < posAttr.count; i++) {
+        v.fromBufferAttribute(posAttr, i).applyMatrix4(worldMat);
+        if (zUp) {
+          posAttr.setXYZ(
+            i,
+            v.x * scaleToMm,
+            -v.z * scaleToMm,
+            (v.y - floorY) * scaleToMm,
+          );
+        } else {
+          posAttr.setXYZ(i, v.x * scaleToMm, v.y * scaleToMm, v.z * scaleToMm);
+        }
+      }
+      posAttr.needsUpdate = true;
+
+      if (flipWinding) {
+        if (geo.index) {
+          const idx = geo.index;
+          for (let t = 0; t + 2 < idx.count; t += 3) {
+            const b = idx.getX(t + 1);
+            const c = idx.getX(t + 2);
+            idx.setX(t + 1, c);
+            idx.setX(t + 2, b);
+          }
+          idx.needsUpdate = true;
+        } else {
+          for (let t = 0; t + 2 < posAttr.count; t += 3) {
+            const x1 = posAttr.getX(t + 1);
+            const y1 = posAttr.getY(t + 1);
+            const z1 = posAttr.getZ(t + 1);
+            posAttr.setXYZ(t + 1, posAttr.getX(t + 2), posAttr.getY(t + 2), posAttr.getZ(t + 2));
+            posAttr.setXYZ(t + 2, x1, y1, z1);
+          }
+        }
+      }
+
+      geo.computeVertexNormals();
+      tempGeos.push(geo);
+      tempGroup.add(new THREE.Mesh(geo, tempMat));
+    });
+
+    const dataView = exporter.parse(tempGroup, { binary: true });
+    return new Uint8Array(
+      dataView.buffer,
+      dataView.byteOffset,
+      dataView.byteLength,
+    );
+  } finally {
+    for (const g of tempGeos) g.dispose();
+    tempMat.dispose();
+    tempGroup.clear();
+  }
+}
+
+export function exportObjectToGlb(
+  root: THREE.Object3D,
+  options?: GlbExportOptions,
+): Promise<Uint8Array> {
   const exporter = new GLTFExporter();
   return new Promise<Uint8Array>((resolve, reject) => {
     exporter.parse(
@@ -228,9 +360,68 @@ export function exportObjectToGlb(root: THREE.Object3D): Promise<Uint8Array> {
         }
       },
       (err) => reject(err instanceof Error ? err : new Error(String(err))),
-      { binary: true },
+      {
+        binary: true,
+        onlyVisible: options?.onlyVisible ?? false,
+      },
     );
   });
+}
+
+// 导出 1270×760 高清展厅 PNG（Product Hunt / OG 封面比例），并叠加轻量水印铭牌
+export async function exportShowcasePng(
+  captureFrame: (width: number, height: number) => HTMLCanvasElement,
+  options?: ShowcasePngOptions,
+): Promise<Uint8Array> {
+  const width = options?.width ?? SHOWCASE_PNG_WIDTH;
+  const height = options?.height ?? SHOWCASE_PNG_HEIGHT;
+  const canvas = captureFrame(width, height);
+  const showBadge = options?.showBadge ?? true;
+
+  if (showBadge && options?.title) {
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      const layout = computeShowcaseBadgeLayout(width, height);
+      const isLight = options.theme === "light";
+      const padX = 16;
+      const padY = 11;
+      ctx.font = `700 ${layout.titleSize}px "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      const titleW = ctx.measureText(options.title).width;
+      const subText = options.subtitle ?? "sculta-play";
+      ctx.font = `500 ${layout.subSize}px "JetBrains Mono", Consolas, monospace`;
+      const subW = ctx.measureText(subText).width;
+      const boxW = Math.min(layout.maxWidth, Math.max(titleW, subW) + padX * 2);
+      const boxH = padY * 2 + layout.titleSize + layout.subSize + 6;
+      const bx = layout.marginX;
+      const by = height - layout.marginY - boxH;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(bx, by, boxW, boxH, 10);
+      ctx.fillStyle = isLight ? "rgba(255, 255, 255, 0.84)" : "rgba(13, 17, 23, 0.80)";
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = isLight ? "rgba(15, 23, 42, 0.14)" : "rgba(148, 163, 184, 0.25)";
+      ctx.stroke();
+
+      ctx.fillStyle = isLight ? "#0f172a" : "#e6edf3";
+      ctx.font = `700 ${layout.titleSize}px "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.fillText(options.title, bx + padX, by + padY + layout.titleSize - 2, boxW - padX * 2);
+
+      ctx.fillStyle = isLight ? "#0284c7" : "#38bdf8";
+      ctx.font = `500 ${layout.subSize}px "JetBrains Mono", Consolas, monospace`;
+      ctx.fillText(subText, bx + padX, by + boxH - padY - 1, boxW - padX * 2);
+      ctx.restore();
+    }
+  }
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error("PNG encoding returned empty blob."))),
+      "image/png",
+    );
+  });
+  return new Uint8Array(await blob.arrayBuffer());
 }
 
 export function triggerBrowserDownload(

@@ -8,6 +8,12 @@ import {
   type SliceBounds,
 } from "../src/slicer/index.js";
 import { disposeObject3D } from "../src/viewport/disposal.js";
+import {
+  buildEnvironmentScene,
+  disposeEnvironmentScene,
+  ENV_PRESETS,
+} from "../src/viewport/environment.js";
+import { resolveParametricMaterial } from "../src/viewport/parametric.js";
 import { GALLERY_PRESETS } from "../src/viewport/presets.js";
 import {
   applyLightingMode,
@@ -292,5 +298,70 @@ describe("WebGL VRAM disposal hygiene", () => {
     disposeObject3D(root);
     studioKey.dispose();
     studioRim.dispose();
+  });
+
+  it("builds/disposes procedural Studio Softbox presets and resolves parametric materials safely", () => {
+    for (const meta of ENV_PRESETS) {
+      const envScene = buildEnvironmentScene(meta.id);
+      expect(envScene.children.length).toBeGreaterThan(0);
+      disposeEnvironmentScene(envScene);
+      expect(envScene.children).toHaveLength(0);
+    }
+
+    const nativeVc = {
+      colorHex: 0xffffff,
+      metalness: 0.9,
+      roughness: 0.25,
+      vertexColors: true,
+      isEmissive: false,
+    };
+    const brass = resolveParametricMaterial(nativeVc, {
+      finish: "brass",
+      metalnessOverride: 1.5,
+      roughnessOverride: 0.01,
+    });
+    expect(brass).toEqual({
+      colorHex: 0xd9b563,
+      metalness: 1,
+      roughness: 0.05,
+      vertexColors: false,
+    });
+
+    const restored = resolveParametricMaterial(nativeVc, {
+      finish: "default",
+      metalnessOverride: null,
+      roughnessOverride: null,
+    });
+    expect(restored.vertexColors).toBe(true);
+    expect(restored.colorHex).toBe(0xffffff);
+
+    const emissiveBase = {
+      colorHex: 0x1494e6,
+      metalness: 0.2,
+      roughness: 0.2,
+      vertexColors: false,
+      isEmissive: true,
+    };
+    expect(
+      resolveParametricMaterial(emissiveBase, {
+        finish: "copper",
+        metalnessOverride: 1,
+        roughnessOverride: 0.9,
+      }),
+    ).toEqual({
+      colorHex: 0x1494e6,
+      metalness: 0.2,
+      roughness: 0.2,
+      vertexColors: false,
+    });
+
+    // 验证支持实时倒角重建的 4 个展厅预设在 0x / 2x 边界下均合法且可完整释放
+    for (const preset of GALLERY_PRESETS.filter((p) => p.supportsBevel)) {
+      for (const bevelScale of [0, 2]) {
+        const built = preset.build({ bevelScale });
+        expect(new THREE.Box3().setFromObject(built).isEmpty()).toBe(false);
+        disposeObject3D(built);
+      }
+    }
   });
 });

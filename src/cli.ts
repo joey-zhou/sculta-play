@@ -10,7 +10,7 @@ import {
 } from "./bridge/index.js";
 
 // 轻量 CLI 入口：零外部依赖参数解析，启动 127.0.0.1 本地 HTTP/WS 桥接与隔离 sculta 子进程
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 
 export interface CliOptions {
   targetFile: string | null;

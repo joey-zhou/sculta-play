@@ -4,11 +4,14 @@ import {
   buildMedianCutPalette,
   buildStoredZip,
   computeCrc32,
+  computeShowcaseBadgeLayout,
   encodeAnimatedGif,
   exportObjectTo3mf,
   exportObjectToStl,
   generateOrthographicBlueprintSvg,
   lzwCompress,
+  SHOWCASE_PNG_HEIGHT,
+  SHOWCASE_PNG_WIDTH,
 } from "../src/ui/index.js";
 import { disposeObject3D, GALLERY_PRESETS } from "../src/viewport/index.js";
 
@@ -62,6 +65,29 @@ describe("Client 3MF / STL exporters & orthographic SVG blueprint generator", ()
     expect(stl.byteLength).toBe(84 + 12 * 50);
     const stlView = new DataView(stl.buffer, stl.byteOffset, stl.byteLength);
     expect(stlView.getUint32(80, true)).toBe(12);
+
+    // 验证优化后的 Z-up 毫米缩放与隐藏零件过滤，不修改原始 Three.js 场景对象
+    const hidden = new THREE.Mesh(
+      new THREE.BoxGeometry(2, 2, 2),
+      new THREE.MeshStandardMaterial(),
+    );
+    hidden.visible = false;
+    root.add(hidden);
+    const optStl = exportObjectToStl(root, {
+      scaleToMm: 1000,
+      zUp: true,
+      onlyVisible: true,
+    });
+    const optView = new DataView(optStl.buffer, optStl.byteOffset, optStl.byteLength);
+    expect(optView.getUint32(80, true)).toBe(12);
+    // 验证 Z 坐标已缩放至毫米并贴齐打印床 Z >= 0
+    const zCoord = optView.getFloat32(84 + 20, true);
+    expect(zCoord).toBeGreaterThanOrEqual(-0.001);
+    expect(box.position.y).toBe(5);
+
+    const badge = computeShowcaseBadgeLayout(SHOWCASE_PNG_WIDTH, SHOWCASE_PNG_HEIGHT);
+    expect(badge.maxWidth).toBeLessThan(SHOWCASE_PNG_WIDTH);
+    expect(badge.titleSize).toBeGreaterThan(badge.subSize);
 
     disposeObject3D(root);
   });

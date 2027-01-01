@@ -97,6 +97,7 @@ interface LastGoodState {
   source: string;
   evalMs: number;
   glb: Buffer;
+  glbSha256: string;
   svg: string | null;
   triCount: number | null;
   bbox: EvalSuccess["bbox"];
@@ -180,6 +181,7 @@ export async function startBridgeServer(
         source,
         evalMs: result.evalMs,
         glb: result.glb,
+        glbSha256: result.glbSha256,
         svg: result.svg,
         triCount: result.triCount,
         bbox: result.bbox,
@@ -193,6 +195,7 @@ export async function startBridgeServer(
         file: lastGood.file,
         evalMs: lastGood.evalMs,
         glbBytes: lastGood.glb.byteLength,
+        glbSha256: lastGood.glbSha256,
         triCount: lastGood.triCount,
         bbox: lastGood.bbox,
         hasSvg: lastGood.svg !== null,
@@ -211,7 +214,7 @@ export async function startBridgeServer(
         });
       }
       options.onLog?.(
-        `[eval #${lastGood.seq}] ${targetLabel} ok in ${lastGood.evalMs}ms (${lastGood.glb.byteLength} bytes, ${lastGood.triCount ?? "?"} tris, ${lastGood.lint})`,
+        `[eval #${lastGood.seq}] ${targetLabel} ok in ${lastGood.evalMs}ms (${lastGood.glb.byteLength} bytes, sha256=${lastGood.glbSha256.slice(0, 12)}, ${lastGood.triCount ?? "?"} tris, ${lastGood.lint})`,
       );
       return;
     }
@@ -306,6 +309,7 @@ export async function startBridgeServer(
         file: lastGood.file,
         evalMs: lastGood.evalMs,
         glbBytes: lastGood.glb.byteLength,
+        glbSha256: lastGood.glbSha256,
         triCount: lastGood.triCount,
         bbox: lastGood.bbox,
         hasSvg: lastGood.svg !== null,
@@ -374,7 +378,14 @@ export async function startBridgeServer(
     };
 
     if (fmt === "glb") {
-      sendArtifact(lastGood.glb);
+      res.writeHead(200, {
+        "Content-Type": EXPORT_CONTENT_TYPES[fmt],
+        "Content-Length": String(lastGood.glb.byteLength),
+        "Content-Disposition": `attachment; filename="${baseName}.${fmt}"`,
+        "X-Content-SHA256": lastGood.glbSha256,
+        "Cache-Control": "no-store",
+      });
+      res.end(req.method === "HEAD" ? undefined : lastGood.glb);
       return;
     }
     if (fmt === "svg" && lastGood.svg) {
@@ -525,6 +536,7 @@ export async function startBridgeServer(
         seq,
         hasModel: lastGood !== null,
         hasSvg: Boolean(lastGood?.svg),
+        glbSha256: lastGood?.glbSha256 ?? null,
         lint: lastGood?.lint ?? null,
         lastError: lastError?.summary ?? null,
       });
@@ -550,6 +562,7 @@ export async function startBridgeServer(
       res.writeHead(200, {
         "Content-Type": "model/gltf-binary",
         "Content-Length": String(lastGood.glb.byteLength),
+        "X-Content-SHA256": lastGood.glbSha256,
         "Cache-Control": "no-store",
       });
       res.end(req.method === "HEAD" ? undefined : lastGood.glb);
